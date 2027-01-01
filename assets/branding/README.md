@@ -2,9 +2,10 @@
 
 Palette: **violent red `#F20D25`** on **black `#000000`**.
 
-One small mark: an angular blood-red blouse garment (V-neck, short sleeves,
-button placket, shoulder darts) with a diagonal blade slash on a black squircle.
-It is a direct visual pun on the browser's name.
+One small mark: a neat, feminine A-line blouse/dress (V-neck, cap sleeves,
+cinched waist, buttons, pleated skirt) on a bolted black plate. Four slotted
+red bolt heads sit in the corners — an ULTRAKILL-style industrial touch. It is
+a direct visual pun on the browser's name.
 
 - `blouse-logo.svg` — vector source.
 - `blouse-logo.png` — 1024px render.

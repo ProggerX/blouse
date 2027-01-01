@@ -82,9 +82,11 @@ pages, prompts, completion lists, hint labels, and dialogs:
   expanded → icons-only → hidden via `F9`, the header bar button,
   `:sidebar-toggle`, or set directly with
   `:sidebar-mode <expanded|compact|hidden>`. The expanded ↔ icons-only
-  transition must be animated (rail width over ~200ms, labels ellipsizing
-  while collapsing and rows settling to centered icons at the end) — never a
-  hard snap. Hidden ↔ expanded can be immediate.
+  transition must be animated (rail width and title revealers together over
+  ~220ms) — never a hard snap. Row height, padding and icon position must stay
+  constant during the transition: do not hide/rebuild rows at the end or let
+  titles ellipsize to "..." and then resize the tile vertically. Hidden ↔
+  expanded can be immediate.
 - **Rounded, per GNOME HIG.** Use Adwaita geometry: 6px radii for controls
   and hover/selected rows, 12px for contained panels/popovers, the standard
   6/12/18/24px spacing scale where grouping needs it. Do not over-round or

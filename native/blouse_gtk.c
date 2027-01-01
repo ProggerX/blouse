@@ -266,7 +266,7 @@ static void apply_css(void) {
         ".blouse-tab-row:hover { background-color: alpha(@sidebar_fg_color, 0.08); }\n"
         ".blouse-tab-row:selected { background-color: @accent_bg_color;"
         " color: @accent_fg_color; }\n"
-        ".blouse-tab { padding: 6px 6px 6px 8px; min-height: 24px; }\n"
+        ".blouse-tab { padding: 6px 6px 6px 14px; min-height: 24px; }\n"
         ".blouse-tab-title { color: inherit; }\n"
         ".blouse-tab-row:selected .blouse-tab-title { font-weight: bold; }\n"
         "button.blouse-tab-close { min-width: 24px; min-height: 24px; padding: 0;"
@@ -276,8 +276,6 @@ static void apply_css(void) {
         " background-color: alpha(@sidebar_fg_color, 0.12); }\n"
         ".blouse-tab-row:selected button.blouse-tab-close:hover {"
         " background-color: alpha(@accent_fg_color, 0.18); }\n"
-        ".blouse-sidebar-compact .blouse-tab-list { padding: 6px 8px; }\n"
-        ".blouse-sidebar-compact .blouse-tab { padding: 8px; min-height: 24px; }\n"
         ".blouse-tab-icon { -gtk-icon-size: 16px; }\n");
     gtk_css_provider_load_from_string(g_css, s->str);
     g_string_free(s, TRUE);
@@ -541,8 +539,26 @@ static GtkWidget *tab_icon_widget(int32_t view_id) {
     return image;
 }
 
+#define SIDEBAR_ANIM_MS 220u
+
+/// Expands or collapses the label/close title group on every tab row.
+/// Row geometry stays constant: only the revealer's horizontal size animates,
+/// so icons never move vertically and the title never ellipsizes to "...".
+static void set_tab_revealers(gboolean expanded, guint duration) {
+    if (!g_tab_list) return;
+    for (GtkWidget *row = gtk_widget_get_first_child(GTK_WIDGET(g_tab_list));
+         row != NULL; row = gtk_widget_get_next_sibling(row)) {
+        GtkWidget *revealer = g_object_get_data(G_OBJECT(row), "blouse-revealer");
+        if (revealer && GTK_IS_REVEALER(revealer)) {
+            gtk_revealer_set_transition_duration(GTK_REVEALER(revealer), duration);
+            gtk_revealer_set_reveal_child(GTK_REVEALER(revealer), expanded);
+        }
+    }
+}
+
 /// Rebuilds the vertical tab rows from stored titles/ids and current favicons.
-/// Called when tab structure, selection or compact mode changes (never per key).
+/// Called when tab structure, selection or favicons change; sidebar mode changes
+/// animate the existing revealers instead of rebuilding rows.
 static void rebuild_tab_rows(void) {
     if (!g_tab_list) return;
     g_updating_tabs = TRUE;
@@ -559,10 +575,23 @@ static void rebuild_tab_rows(void) {
         GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
         gtk_widget_add_css_class(box, "blouse-tab");
         GtkWidget *icon = tab_icon_widget(g_tab_ids[i]);
+
+        // Title + close button live in a revealer so collapsing to the icon
+        // rail shrinks/clips them smoothly instead of hiding widgets or
+        // ellipsizing the title to "...".
+        GtkWidget *revealer = gtk_revealer_new();
+        gtk_revealer_set_transition_type(GTK_REVEALER(revealer),
+                                         GTK_REVEALER_TRANSITION_TYPE_SLIDE_RIGHT);
+        gtk_revealer_set_transition_duration(GTK_REVEALER(revealer), 0u);
+        gtk_revealer_set_reveal_child(GTK_REVEALER(revealer), !g_compact_tabs);
+        gtk_widget_set_hexpand(revealer, TRUE);
+        gtk_widget_set_halign(revealer, GTK_ALIGN_FILL);
+        GtkWidget *rest = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        gtk_widget_set_hexpand(rest, TRUE);
         GtkWidget *label = gtk_label_new(title);
         gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
         gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
-        gtk_widget_set_hexpand(label, !g_compact_tabs);
+        gtk_widget_set_hexpand(label, TRUE);
         gtk_widget_add_css_class(label, "blouse-tab-title");
         GtkWidget *close = gtk_button_new_from_icon_name("window-close-symbolic");
         gtk_widget_add_css_class(close, "blouse-tab-close");
@@ -571,16 +600,13 @@ static void rebuild_tab_rows(void) {
         gtk_widget_set_valign(close, GTK_ALIGN_CENTER);
         g_signal_connect(close, "clicked", G_CALLBACK(on_tab_close_clicked),
                          GINT_TO_POINTER(i));
+        gtk_box_append(GTK_BOX(rest), label);
+        gtk_box_append(GTK_BOX(rest), close);
+        gtk_revealer_set_child(GTK_REVEALER(revealer), rest);
+        g_object_set_data(G_OBJECT(row), "blouse-revealer", revealer);
+
         gtk_box_append(GTK_BOX(box), icon);
-        gtk_box_append(GTK_BOX(box), label);
-        gtk_box_append(GTK_BOX(box), close);
-        if (g_compact_tabs) {
-            gtk_widget_set_visible(label, FALSE);
-            gtk_widget_set_visible(close, FALSE);
-            gtk_widget_set_halign(box, GTK_ALIGN_CENTER);
-        } else {
-            gtk_widget_set_halign(box, GTK_ALIGN_FILL);
-        }
+        gtk_box_append(GTK_BOX(box), revealer);
         gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
         gtk_list_box_append(g_tab_list, row);
         if (i == g_tab_active) active_row = GTK_LIST_BOX_ROW(row);
@@ -1117,7 +1143,7 @@ static void sidebar_apply_visuals(void) {
         adw_overlay_split_view_set_min_sidebar_width(g_split, g_sidebar_expanded_width);
         adw_overlay_split_view_set_max_sidebar_width(g_split, g_sidebar_expanded_width);
     }
-    rebuild_tab_rows();
+    set_tab_revealers(!g_compact_tabs, 0u);
 }
 
 static void sidebar_width_anim_cb(double value, gpointer data) {
@@ -1193,10 +1219,12 @@ void blouse_sidebar_set(int32_t mode) {
         sidebar_apply_visuals();
         return;
     }
-    // Expanded <-> icons-only: animate the rail width. Labels stay laid out
-    // while collapsing (ellipsizing naturally); rows switch to centered icons
-    // when the animation finishes.
+    // Expanded <-> icons-only: animate rail width and the title revealers
+    // together over the same duration. Row padding/min-height never change,
+    // so rows cannot grow, jump, or ellipsize their labels to "...".
     g_sidebar_mode = mode;
+    g_compact_tabs = (mode == 2);
+    set_tab_revealers(!g_compact_tabs, SIDEBAR_ANIM_MS);
     double target = (mode == 2) ? 56.0 : g_sidebar_expanded_width;
     sidebar_start_anim(target);
 }

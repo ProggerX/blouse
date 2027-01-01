@@ -32,8 +32,9 @@ opt-in.
   - expanded: favicon + title + close button
   - **compact: icons only** (56px rail; tooltips carry titles)
   - hidden
-  - expanded ↔ icons-only is animated (rail width eases over ~220ms; labels
-    ellipsize as it collapses, rows settle to centered icons).
+  - expanded ↔ icons-only is animated: rail width and the title group animate
+    together over ~220ms; row height and icon position stay constant, so
+    nothing jumps or grows vertically.
 - **In-page hints** (`f`, `F`): one overlay, flat rounded labels, typed prefix
   filtering, follow in current or new tab, Escape cancels. Runs in an isolated
   script world, so Blood does no per-key IPC.
@@ -357,10 +358,12 @@ tests were performed manually with `wtype` + `grim` under niri.
 
 ## Branding
 
-Violent red `#F20D25` on black `#000000`. One small logo: an angular
-blood-red blouse garment (a visual pun on the name) with a diagonal blade
-slash. Source and PNG live in [`assets/branding/`](assets/branding/README.md);
-the installed app icon is `assets/dev.blouse.Blouse.svg`.
+Violent red `#F20D25` on black `#000000`. One small logo: a neat, feminine
+A-line blouse/dress (V-neck, cap sleeves, cinched waist, buttons, pleated
+skirt) on a bolted black plate, with four slotted red bolts in ULTRAKILL-ish
+industrial style — a direct visual pun on the name. Source and PNG live in
+[`assets/branding/`](assets/branding/README.md); the installed app icon is
+`assets/dev.blouse.Blouse.svg`.
 
 ## License
 
