@@ -1,8 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-  <rect x="8" y="16" width="112" height="96" rx="14" fill="#241a2e"/>
-  <rect x="20" y="30" width="28" height="68" rx="6" fill="#8c1f68"/>
-  <rect x="56" y="30" width="52" height="10" rx="5" fill="#e9d8e8"/>
-  <rect x="56" y="48" width="38" height="8" rx="4" fill="#b9a6bd"/>
-  <rect x="56" y="64" width="44" height="8" rx="4" fill="#b9a6bd"/>
-  <rect x="56" y="84" width="24" height="10" rx="5" fill="#8c1f68"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="Blouse icon: angular blood-red B on black">
+  <title>Blouse</title>
+  <rect x="16" y="16" width="992" height="992" rx="224" fill="#000000"/>
+  <rect x="42" y="42" width="940" height="940" rx="202" fill="none" stroke="#F20D25" stroke-width="10"/>
+  <!-- diagonal blade behind the mark -->
+  <path d="M 150 878 L 218 878 L 884 160 L 816 160 Z" fill="#F20D25"/>
+  <!-- angular B, built as solid shapes so the counters stay sharp -->
+  <g fill="#000000">
+    <path d="M 288 286 L 618 286 L 752 424 L 752 400 L 654 502 L 288 502 Z"/>
+    <path d="M 288 562 L 658 562 L 788 684 L 788 670 L 648 826 L 288 826 Z"/>
+  </g>
+  <g fill="#F20D25">
+    <rect x="232" y="184" width="108" height="656"/>
+    <path fill-rule="evenodd" d="M 288 184 L 606 184 L 752 330 L 752 388 L 646 500 L 288 500 Z M 340 284 L 572 284 L 648 360 L 648 380 L 596 432 L 340 432 Z"/>
+    <path fill-rule="evenodd" d="M 288 484 L 654 484 L 788 612 L 788 662 L 648 830 L 288 830 Z M 340 576 L 624 576 L 684 630 L 684 648 L 604 720 L 340 720 Z"/>
+  </g>
+  <!-- blade cut through the lower counter for the violent edge -->
+  <path d="M 520 830 L 568 830 L 716 674 L 668 674 Z" fill="#000000"/>
+  <path d="M 552 830 L 572 830 L 720 674 L 700 674 Z" fill="#F20D25"/>
 </svg>

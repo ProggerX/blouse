@@ -1,5 +1,9 @@
 # Blouse
 
+<p align="center">
+  <img src="assets/branding/blouse-banner.png" alt="Blouse — violent red on black" width="820">
+</p>
+
 > [!WARNING]
 > **Vibecoded slop.** This project was generated almost entirely by an AI coding
 > agent with minimal human review. Expect sloppy code, missing edge cases, bugs,
@@ -307,7 +311,8 @@ vendor/lua/                 pinned pkg/lua from Blood v0.0.30 (MIT)
 themes/                     bundled Base16 YAML schemes
 plugins/hello/              example Lua plugin
 bench/                      benchmark pages and comparison procedure
-assets/                     desktop file, AppStream metainfo, icon
+assets/                     desktop file, AppStream metainfo, app icon
+assets/branding/            red/black vector logos + PNG renders
 ```
 
 ## Development
@@ -347,6 +352,16 @@ tests were performed manually with `wtype` + `grim` under niri.
   extension model.
 - PDF viewer and media codec availability depend on the system WebKitGTK
   build/GStreamer plugins.
+
+## Branding
+
+Violent red `#F20D25` on black `#000000`. Hand-built SVG sources and PNG
+renders live in [`assets/branding/`](assets/branding/README.md):
+
+- App icon: `blouse-icon.svg` / `.png` (also the installed
+  `assets/dev.blouse.Blouse.svg`).
+- Wordmark: `blouse-wordmark.svg` / `.png`.
+- Banner: `blouse-banner.svg` / `.png`.
 
 ## License
 
