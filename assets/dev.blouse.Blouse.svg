@@ -1,20 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="Blouse icon: angular blood-red B on black">
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="Blouse logo: blood-red blouse silhouette on black">
   <title>Blouse</title>
   <rect x="16" y="16" width="992" height="992" rx="224" fill="#000000"/>
   <rect x="42" y="42" width="940" height="940" rx="202" fill="none" stroke="#F20D25" stroke-width="10"/>
-  <!-- diagonal blade behind the mark -->
-  <path d="M 150 878 L 218 878 L 884 160 L 816 160 Z" fill="#F20D25"/>
-  <!-- angular B, built as solid shapes so the counters stay sharp -->
-  <g fill="#000000">
-    <path d="M 288 286 L 618 286 L 752 424 L 752 400 L 654 502 L 288 502 Z"/>
-    <path d="M 288 562 L 658 562 L 788 684 L 788 670 L 648 826 L 288 826 Z"/>
+  <!-- diagonal blood blade behind the garment -->
+  <path d="M 116 902 L 196 902 L 906 148 L 826 148 Z" fill="#F20D25"/>
+  <g transform="translate(512 512) scale(1.06) translate(-512 -545)">
+    <!-- angular blouse silhouette: V-neck, short sleeves, flared torso -->
+    <path d="M 440 250 L 250 315 L 150 540 L 255 600 L 335 470 L 280 840 L 744 840 L 689 470 L 769 600 L 874 540 L 774 315 L 584 250 L 512 420 Z" fill="#F20D25"/>
+    <!-- button placket and buttons cut out in black -->
+    <path d="M 506 436 L 518 436 L 522 798 L 502 798 Z" fill="#000000"/>
+    <path d="M 512 505 L 530 524 L 512 543 L 494 524 Z" fill="#000000"/>
+    <path d="M 512 612 L 530 631 L 512 650 L 494 631 Z" fill="#000000"/>
+    <path d="M 512 719 L 530 738 L 512 757 L 494 738 Z" fill="#000000"/>
+    <!-- shoulder darts -->
+    <path d="M 380 392 L 402 380 L 386 520 L 364 532 Z" fill="#000000"/>
+    <path d="M 644 392 L 622 380 L 638 520 L 660 532 Z" fill="#000000"/>
   </g>
-  <g fill="#F20D25">
-    <rect x="232" y="184" width="108" height="656"/>
-    <path fill-rule="evenodd" d="M 288 184 L 606 184 L 752 330 L 752 388 L 646 500 L 288 500 Z M 340 284 L 572 284 L 648 360 L 648 380 L 596 432 L 340 432 Z"/>
-    <path fill-rule="evenodd" d="M 288 484 L 654 484 L 788 612 L 788 662 L 648 830 L 288 830 Z M 340 576 L 624 576 L 684 630 L 684 648 L 604 720 L 340 720 Z"/>
-  </g>
-  <!-- blade cut through the lower counter for the violent edge -->
-  <path d="M 520 830 L 568 830 L 716 674 L 668 674 Z" fill="#000000"/>
-  <path d="M 552 830 L 572 830 L 720 674 L 700 674 Z" fill="#F20D25"/>
 </svg>

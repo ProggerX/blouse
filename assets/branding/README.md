@@ -1,23 +1,21 @@
-# Blouse branding
+# Blouse logo
 
-Palette: **violent red `#F20D25`** on **black `#000000`**. Nothing else.
+Palette: **violent red `#F20D25`** on **black `#000000`**.
 
-| File | Use |
-|---|---|
-| `blouse-icon.svg` / `.png` | Primary app icon: angular blood-red B with a blade slash on a black squircle. `assets/dev.blouse.Blouse.svg` is the installed copy used by the desktop entry. |
-| `blouse-wordmark.svg` / `.png` | Horizontal wordmark: custom angular `BLOUSE` lettering, tagline, red blade underline. |
-| `blouse-banner.svg` / `.png` | Wide brand banner: mark + wordmark + stack list + pre-alpha slop line. |
+One small mark: an angular blood-red blouse garment (V-neck, short sleeves,
+button placket, shoulder darts) with a diagonal blade slash on a black squircle.
+It is a direct visual pun on the browser's name.
 
-All sources are hand-built SVG (no gradients, no raster sources); PNGs are
-`rsvg-convert` renders:
+- `blouse-logo.svg` — vector source.
+- `blouse-logo.png` — 1024px render.
+- `assets/dev.blouse.Blouse.svg` — installed app icon (same artwork).
+
+PNG render:
 
 ```sh
-nix shell nixpkgs#librsvg -c bash -c '
-  rsvg-convert -w 1024 -h 1024 blouse-icon.svg -o blouse-icon.png
-  rsvg-convert -w 1600 -h 520 blouse-wordmark.svg -o blouse-wordmark.png
-  rsvg-convert -w 1600 -h 900 blouse-banner.svg -o blouse-banner.png
-'
+nix shell nixpkgs#librsvg -c \
+  rsvg-convert -w 1024 -h 1024 assets/branding/blouse-logo.svg -o assets/branding/blouse-logo.png
 ```
 
 The image-generation service failed during creation (`Invalid credential`), so
-the marks were drawn directly as vector artwork instead.
+the logo was drawn directly as vector artwork instead.

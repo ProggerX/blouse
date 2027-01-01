@@ -126,6 +126,9 @@ static int g_tab_active = 0;
 static int32_t g_tab_ids[64];
 static int32_t g_sidebar_mode = 1; /* 0 hidden, 1 expanded, 2 compact icons */
 static gboolean g_compact_tabs = FALSE;
+static AdwAnimation *g_sidebar_anim = NULL;
+static gboolean g_sidebar_animating = FALSE;
+static double g_sidebar_expanded_width = 220.0;
 static gboolean g_presented = FALSE;
 static int32_t g_start_width = 1200;
 static int32_t g_start_height = 800;
@@ -1100,28 +1103,102 @@ void blouse_set_title(const uint8_t *title, size_t len) {
     g_free(t);
 }
 
+/// Applies the settled visual state for the current sidebar mode.
+static void sidebar_apply_visuals(void) {
+    if (!g_split) return;
+    if (g_sidebar_mode == 2) {
+        g_compact_tabs = TRUE;
+        if (g_sidebar) gtk_widget_add_css_class(g_sidebar, "blouse-sidebar-compact");
+        adw_overlay_split_view_set_min_sidebar_width(g_split, 56.0);
+        adw_overlay_split_view_set_max_sidebar_width(g_split, 56.0);
+    } else if (g_sidebar_mode == 1) {
+        g_compact_tabs = FALSE;
+        if (g_sidebar) gtk_widget_remove_css_class(g_sidebar, "blouse-sidebar-compact");
+        adw_overlay_split_view_set_min_sidebar_width(g_split, g_sidebar_expanded_width);
+        adw_overlay_split_view_set_max_sidebar_width(g_split, g_sidebar_expanded_width);
+    }
+    rebuild_tab_rows();
+}
+
+static void sidebar_width_anim_cb(double value, gpointer data) {
+    (void)data;
+    if (!g_split) return;
+    if (value < 8.0) value = 8.0;
+    adw_overlay_split_view_set_min_sidebar_width(g_split, value);
+    adw_overlay_split_view_set_max_sidebar_width(g_split, value);
+}
+
+static void sidebar_anim_state_cb(GObject *object, GParamSpec *pspec, gpointer data) {
+    (void)pspec;
+    (void)data;
+    if (adw_animation_get_state(ADW_ANIMATION(object)) == ADW_ANIMATION_FINISHED &&
+        g_sidebar_animating) {
+        g_sidebar_animating = FALSE;
+        sidebar_apply_visuals();
+    }
+}
+
+static void sidebar_cancel_anim(void) {
+    if (g_sidebar_anim) {
+        g_signal_handlers_disconnect_by_func(g_sidebar_anim,
+                                             G_CALLBACK(sidebar_anim_state_cb), NULL);
+        adw_animation_reset(g_sidebar_anim);
+        g_clear_object(&g_sidebar_anim);
+    }
+    g_sidebar_animating = FALSE;
+}
+
+static void sidebar_start_anim(double target) {
+    if (!g_split || !g_sidebar) return;
+    sidebar_cancel_anim();
+    double from = (double)gtk_widget_get_width(g_sidebar);
+    if (from < 8.0) from = target;
+    AdwAnimationTarget *anim_target =
+        adw_callback_animation_target_new(sidebar_width_anim_cb, NULL, NULL);
+    AdwAnimation *anim = adw_timed_animation_new(
+        g_sidebar, from, target, 220u, anim_target);
+    adw_timed_animation_set_easing(ADW_TIMED_ANIMATION(anim), ADW_EASE_OUT_CUBIC);
+    g_signal_connect(anim, "notify::state", G_CALLBACK(sidebar_anim_state_cb), NULL);
+    g_sidebar_anim = anim;
+    g_sidebar_animating = TRUE;
+    adw_animation_play(anim);
+}
+
 void blouse_sidebar_set(int32_t mode) {
     if (!g_split) return;
     if (mode < 0 || mode > 2) mode = 1;
-    g_sidebar_mode = mode;
+    int32_t old = g_sidebar_mode;
+    if (mode == old) {
+        if (!g_sidebar_animating) {
+            if (mode != 0) adw_overlay_split_view_set_show_sidebar(g_split, TRUE);
+            sidebar_apply_visuals();
+        }
+        return;
+    }
+    if (old == 1 && !g_sidebar_animating && g_sidebar) {
+        int w = gtk_widget_get_width(g_sidebar);
+        if (w >= 150) g_sidebar_expanded_width = (double)w;
+    }
     if (mode == 0) {
+        sidebar_cancel_anim();
+        g_sidebar_mode = 0;
         adw_overlay_split_view_set_show_sidebar(g_split, FALSE);
         return;
     }
-    g_compact_tabs = mode == 2;
-    if (g_sidebar) {
-        if (g_compact_tabs) gtk_widget_add_css_class(g_sidebar, "blouse-sidebar-compact");
-        else gtk_widget_remove_css_class(g_sidebar, "blouse-sidebar-compact");
+    if (old == 0) {
+        // Restoring from hidden is immediate; no width to animate from.
+        sidebar_cancel_anim();
+        g_sidebar_mode = mode;
+        adw_overlay_split_view_set_show_sidebar(g_split, TRUE);
+        sidebar_apply_visuals();
+        return;
     }
-    if (g_compact_tabs) {
-        adw_overlay_split_view_set_min_sidebar_width(g_split, 56.0);
-        adw_overlay_split_view_set_max_sidebar_width(g_split, 64.0);
-    } else {
-        adw_overlay_split_view_set_min_sidebar_width(g_split, 200.0);
-        adw_overlay_split_view_set_max_sidebar_width(g_split, 260.0);
-    }
-    adw_overlay_split_view_set_show_sidebar(g_split, TRUE);
-    rebuild_tab_rows();
+    // Expanded <-> icons-only: animate the rail width. Labels stay laid out
+    // while collapsing (ellipsizing naturally); rows switch to centered icons
+    // when the animation finishes.
+    g_sidebar_mode = mode;
+    double target = (mode == 2) ? 56.0 : g_sidebar_expanded_width;
+    sidebar_start_anim(target);
 }
 
 int32_t blouse_sidebar_get(void) {

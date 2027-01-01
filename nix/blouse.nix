@@ -91,9 +91,7 @@ stdenv.mkDerivation {
     install -Dm644 assets/dev.blouse.Blouse.desktop "$out/share/applications/dev.blouse.Blouse.desktop"
     install -Dm644 assets/dev.blouse.Blouse.metainfo.xml "$out/share/metainfo/dev.blouse.Blouse.metainfo.xml"
     install -Dm644 assets/dev.blouse.Blouse.svg "$out/share/icons/hicolor/scalable/apps/dev.blouse.Blouse.svg"
-    for f in assets/branding/blouse-icon.svg assets/branding/blouse-icon.png \
-             assets/branding/blouse-wordmark.svg assets/branding/blouse-wordmark.png \
-             assets/branding/blouse-banner.svg assets/branding/blouse-banner.png \
+    for f in assets/branding/blouse-logo.svg assets/branding/blouse-logo.png \
              assets/branding/README.md; do
       install -Dm644 "$f" "$out/share/blouse/branding/$(basename "$f")"
     done

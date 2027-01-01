@@ -1,7 +1,7 @@
 # Blouse
 
 <p align="center">
-  <img src="assets/branding/blouse-banner.png" alt="Blouse — violent red on black" width="820">
+  <img src="assets/branding/blouse-logo.png" alt="Blouse logo" width="96" height="96">
 </p>
 
 > [!WARNING]
@@ -32,6 +32,8 @@ opt-in.
   - expanded: favicon + title + close button
   - **compact: icons only** (56px rail; tooltips carry titles)
   - hidden
+  - expanded ↔ icons-only is animated (rail width eases over ~220ms; labels
+    ellipsize as it collapses, rows settle to centered icons).
 - **In-page hints** (`f`, `F`): one overlay, flat rounded labels, typed prefix
   filtering, follow in current or new tab, Escape cancels. Runs in an isolated
   script world, so Blood does no per-key IPC.
@@ -312,7 +314,7 @@ themes/                     bundled Base16 YAML schemes
 plugins/hello/              example Lua plugin
 bench/                      benchmark pages and comparison procedure
 assets/                     desktop file, AppStream metainfo, app icon
-assets/branding/            red/black vector logos + PNG renders
+assets/branding/            red/black blouse logo (SVG + PNG)
 ```
 
 ## Development
@@ -355,13 +357,10 @@ tests were performed manually with `wtype` + `grim` under niri.
 
 ## Branding
 
-Violent red `#F20D25` on black `#000000`. Hand-built SVG sources and PNG
-renders live in [`assets/branding/`](assets/branding/README.md):
-
-- App icon: `blouse-icon.svg` / `.png` (also the installed
-  `assets/dev.blouse.Blouse.svg`).
-- Wordmark: `blouse-wordmark.svg` / `.png`.
-- Banner: `blouse-banner.svg` / `.png`.
+Violent red `#F20D25` on black `#000000`. One small logo: an angular
+blood-red blouse garment (a visual pun on the name) with a diagonal blade
+slash. Source and PNG live in [`assets/branding/`](assets/branding/README.md);
+the installed app icon is `assets/dev.blouse.Blouse.svg`.
 
 ## License
 
