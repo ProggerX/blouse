@@ -134,7 +134,8 @@ Counts multiply scroll commands and are passed to plugin commands.
 
 URLs are guessed: explicit schemes pass through; host-like input becomes
 `https://` (localhost/loopback becomes `http://`); everything else searches
-DuckDuckGo.
+DuckDuckGo. `about:about` opens the project's GitHub repository
+(https://github.com/ProggerX/blouse).
 
 ## Themes (Base16)
 

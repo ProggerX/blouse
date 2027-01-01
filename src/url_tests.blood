@@ -8,6 +8,12 @@ test "explicit schemes pass through" {
     assert url_normalize("file:///tmp/x.html") == "file:///tmp/x.html"
 }
 
+test "about:about opens the project GitHub repository" {
+    assert url_normalize("about:about") == "https://github.com/ProggerX/blouse"
+    assert url_normalize("  ABOUT:ABOUT  ") == "https://github.com/ProggerX/blouse"
+    assert url_normalize("about:version") == "about:version"
+}
+
 test "host-like input gets https, local hosts get http" {
     assert url_normalize("example.com") == "https://example.com"
     assert url_normalize("example.com/path?q=1") == "https://example.com/path?q=1"
