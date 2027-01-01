@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.blouse.Blouse</id>
+  <name>Blouse</name>
+  <summary>Keyboard-first modal web browser</summary>
+  <description>
+    <p>Blouse is a modal, keyboard-first web browser built with a Blood core, a GTK4/libadwaita shell, WebKitGTK content, Lua extensions and Base16 themes.</p>
+    <p>Warning: experimental, pre-alpha, AI-generated "vibecoded slop". Expect bugs and missing edge cases; audit before use.</p>
+  </description>
+  <launchable type="desktop-id">dev.blouse.Blouse.desktop</launchable>
+  <content_rating type="oars-1.1"/>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>ISC</project_license>
+  <provides>
+    <binary>blouse</binary>
+  </provides>
+</component>

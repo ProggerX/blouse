@@ -1,0 +1,260 @@
+/// Prompt editing, completion computation, and command submission.
+namespace blouse
+
+fn prompt_lower(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
+fn prompt_prefix_match(text: str, prefix: str) -> bool {
+    if prefix.len() > text.len() { return false }
+    for i in 0..prefix.len() {
+        if prompt_lower(text.byte(i)) != prompt_lower(prefix.byte(i)) { return false }
+    }
+    true
+}
+
+pub fn prompt_command_names() -> Vec<str> {
+    ["back", "cancel", "colorscheme", "find", "find-next", "find-prev", "forward",
+     "fullscreen-toggle", "hint", "hint-new-tab", "insert", "open",
+     "open-clipboard", "open-clipboard-new-tab", "quit", "reload",
+     "scroll-bottom", "scroll-down", "scroll-half-down", "scroll-half-up",
+     "scroll-left", "scroll-page-down", "scroll-page-up", "scroll-right",
+     "scroll-top", "scroll-up", "sidebar-mode", "sidebar-toggle", "stop", "tab-close",
+     "tab-first", "tab-last", "tab-new", "tab-next", "tab-prev", "tab-select",
+     "yank-url", "zoom-in", "zoom-out"]
+}
+
+fn prompt_cmd_takes_space(cmd: str) -> bool {
+    cmd == "colorscheme" || cmd == "open" || cmd == "tab-new" || cmd == "tab-select" || cmd == "find" || cmd == "sidebar-mode"
+}
+
+pub fn prompt_recalc(mut app: App) {
+    let next: Vec<str> = []
+    let kind = app.prompt
+    let raw = app.input.clone()
+    if kind == PromptKind.Command {
+        let sp = raw.find(" ") ?? raw.len()
+        if sp >= raw.len() {
+            let word = raw.trim()
+            let names = prompt_command_names()
+            for i in 0..names.len() {
+                if prompt_prefix_match(names[i], word) {
+                    if prompt_cmd_takes_space(names[i]) {
+                        next.push("${names[i]} ")
+                    } else {
+                        next.push(names[i].clone())
+                    }
+                }
+            }
+            for i in 0..app.plugin_commands.len() {
+                let n = app.plugin_commands[i].name.clone()
+                if prompt_prefix_match(n, word) { next.push(n) }
+            }
+        } else {
+            let cmd = raw[0..sp].trim()
+            let arg = raw[sp + 1..raw.len()].trim()
+            if cmd == "colorscheme" {
+                if prompt_prefix_match("system", arg) { next.push("colorscheme system") }
+                for i in 0..app.themes.len() {
+                    let slug = app.themes[i].slug.clone()
+                    if prompt_prefix_match(slug, arg) {
+                        next.push("colorscheme ${slug}")
+                    }
+                }
+            } else if cmd == "open" || cmd == "tab-new" {
+                for i in 0..app.recent.len() {
+                    if next.len() >= 20u64 { break }
+                    if prompt_prefix_match(app.recent[i], arg) || arg.len() == 0 {
+                        next.push("${cmd} ${app.recent[i]}")
+                    }
+                }
+            } else if cmd == "tab-select" {
+                for n in 1..=9u64 {
+                    let nstr = "${n}"
+                    if prompt_prefix_match(nstr, arg) { next.push("tab-select ${nstr}") }
+                }
+            } else if cmd == "sidebar-mode" {
+                let modes = ["expanded", "compact", "hidden"]
+                for i in 0..modes.len() {
+                    if prompt_prefix_match(modes[i], arg) {
+                        next.push("sidebar-mode ${modes[i]}")
+                    }
+                }
+            }
+        }
+    } else if kind == PromptKind.Open || kind == PromptKind.OpenNewTab || kind == PromptKind.EditUrl {
+        let prefix = raw.trim()
+        for i in 0..app.recent.len() {
+            if next.len() >= 20u64 { break }
+            if prompt_prefix_match(app.recent[i], prefix) {
+                next.push(app.recent[i].clone())
+            }
+        }
+    }
+    app.completions = move next
+    app.comp_index = 0u64
+    app.dirty = true
+}
+
+pub fn prompt_open(mut app: App, kind: PromptKind, initial: str) {
+    app.prompt = kind
+    app.input = initial.clone()
+    app.completions = []
+    app.comp_index = 0u64
+    app.status = ""
+    app.status_style = ROW_STATUS
+    prompt_recalc(mut app)
+}
+
+pub fn prompt_cancel(mut app: App) needs { Shim } {
+    let kind = app.prompt
+    if kind == PromptKind.Find {
+        let id = app_active_id(app)
+        if id != 0 { Shim.view_find_stop(id) }
+    }
+    app.prompt = PromptKind.None
+    app.input = ""
+    app.completions = []
+    app.comp_index = 0u64
+    app.dirty = true
+}
+
+fn prompt_cut_last_scalar(text: str) -> str {
+    if text.len() == 0 { return "" }
+    let cut = text.len() - 1u64
+    while cut > 0 && !text.is_char_boundary(cut) { cut -= 1u64 }
+    text[0..cut].clone()
+}
+
+pub fn prompt_backspace(mut app: App) {
+    if app.input.len() == 0 { return }
+    app.input = prompt_cut_last_scalar(app.input)
+    prompt_recalc(mut app)
+}
+
+pub fn prompt_clear(mut app: App) {
+    if app.input.len() == 0 { return }
+    app.input = ""
+    prompt_recalc(mut app)
+}
+
+pub fn prompt_delete_word(mut app: App) {
+    let s = app.input.clone()
+    let mut_end = s.len()
+    while mut_end > 0 && s.byte(mut_end - 1u64) == ' ' { mut_end -= 1u64 }
+    let mut_start = mut_end
+    while mut_start > 0 && s.byte(mut_start - 1u64) != ' ' { mut_start -= 1u64 }
+    while mut_start > 0 && !s.is_char_boundary(mut_start) { mut_start -= 1u64 }
+    let head = s[0..mut_start].clone()
+    app.input = head
+    prompt_recalc(mut app)
+}
+
+pub fn prompt_insert(mut app: App, text: str) {
+    app.input.push(text)
+    prompt_recalc(mut app)
+}
+
+pub fn prompt_cycle(mut app: App, forward: bool) {
+    let n = app.completions.len()
+    if n == 0 { return }
+    if forward {
+        if app.comp_index + 1u64 >= n { app.comp_index = 0u64 } else { app.comp_index += 1u64 }
+    } else {
+        if app.comp_index == 0u64 { app.comp_index = n - 1u64 } else { app.comp_index -= 1u64 }
+    }
+    app.input = app.completions[app.comp_index].clone()
+    app.dirty = true
+}
+
+pub fn prompt_submit(mut app: App) needs { Shim, std.sys.Fs, std.sys.Env } {
+    let kind = app.prompt
+    let text = app.input.clone()
+    if kind == PromptKind.Find && text.trim().len() == 0 {
+        let id = app_active_id(app)
+        if id != 0 { Shim.view_find_stop(id) }
+        app.prompt = PromptKind.None
+        app.input = ""
+        app.completions = []
+        app.dirty = true
+        return
+    }
+    let submit_text = text.clone()
+    if kind == PromptKind.Command {
+        let trimmed = text.trim()
+        let sp = trimmed.find(" ") ?? trimmed.len()
+        if sp < trimmed.len() {
+            let cmd0 = trimmed[0..sp]
+            if (cmd0 == "colorscheme" || cmd0 == "tab-select") && app.completions.len() > 0 {
+                let ci = if app.comp_index < app.completions.len() { app.comp_index } else { 0u64 }
+                let candidate = app.completions[ci].trim().clone()
+                if candidate != trimmed { submit_text = candidate }
+            }
+        }
+    }
+    app.prompt = PromptKind.None
+    app.input = ""
+    app.completions = []
+    app.comp_index = 0u64
+
+    if kind == PromptKind.Command {
+        let line = submit_text.trim()
+        if line.len() > 0 { execute_command(mut app, line, 0u64) }
+    } else if kind == PromptKind.Open {
+        app_open_url(mut app, text.trim(), false)
+    } else if kind == PromptKind.OpenNewTab {
+        app_open_url(mut app, text.trim(), true)
+    } else if kind == PromptKind.EditUrl {
+        app_open_url(mut app, text.trim(), false)
+    } else if kind == PromptKind.Find {
+        let needle = text.trim()
+        if needle.len() > 0 {
+            app.find_text = needle.clone()
+            let id = app_active_id(app)
+            if id != 0 {
+                Shim.view_find(id, std.bytes.of_str(needle), 1, 0)
+                app.status = ""
+                app.status_style = ROW_STATUS
+            }
+        }
+    }
+    app.dirty = true
+}
+
+/// Handles one token while a prompt is open and returns true when consumed.
+pub fn prompt_handle_token(mut app: App, token: str) -> bool needs { Shim, std.sys.Fs, std.sys.Env } {
+    if token.len() == 0 { return true }
+    if token == "<Escape>" {
+        prompt_cancel(mut app)
+        return true
+    }
+    if token == "<Return>" {
+        prompt_submit(mut app)
+        return true
+    }
+    if token == "<BackSpace>" {
+        prompt_backspace(mut app)
+        return true
+    }
+    if token == "<Tab>" || token == "<Down>" {
+        prompt_cycle(mut app, true)
+        return true
+    }
+    if token == "<Shift-Tab>" || token == "<Up>" {
+        prompt_cycle(mut app, false)
+        return true
+    }
+    if token == "<Ctrl-u>" {
+        prompt_clear(mut app)
+        return true
+    }
+    if token == "<Ctrl-w>" {
+        prompt_delete_word(mut app)
+        return true
+    }
+    if token.starts_with("<") {
+        return true
+    }
+    prompt_insert(mut app, token)
+    true
+}

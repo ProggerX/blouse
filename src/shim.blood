@@ -1,0 +1,117 @@
+/// C ABI to the GTK4/libadwaita/WebKitGTK shim. Keep in sync with native/blouse_gtk.h.
+namespace blouse
+
+@repr(C) @derive(Copy)
+pub struct RawEvent {
+    kind: i32,
+    mods: i32,
+    keyval: u32,
+    unicode: u32,
+    a: i64,
+    b: i64,
+    c: i64,
+}
+
+pub const EV_NONE: i32 = 0
+pub const EV_READY: i32 = 1
+pub const EV_KEY: i32 = 2
+pub const EV_LOAD_CHANGED: i32 = 3
+pub const EV_LOAD_FAILED: i32 = 4
+pub const EV_TITLE: i32 = 5
+pub const EV_URI: i32 = 6
+pub const EV_PROGRESS: i32 = 7
+pub const EV_NEW_WINDOW: i32 = 8
+pub const EV_PAGE_MESSAGE: i32 = 9
+pub const EV_SYSTEM_THEME: i32 = 10
+pub const EV_QUIT_REQUEST: i32 = 11
+pub const EV_DOWNLOAD_STARTED: i32 = 12
+pub const EV_DOWNLOAD_FINISHED: i32 = 13
+pub const EV_FIND_RESULT: i32 = 14
+pub const EV_CLIPBOARD_TEXT: i32 = 15
+pub const EV_TAB_SELECT: i32 = 16
+pub const EV_TAB_CLOSE: i32 = 17
+pub const EV_NEW_TAB: i32 = 18
+pub const EV_PROCESS_CRASH: i32 = 19
+pub const EV_WAKE: i32 = 20
+pub const EV_PLUGIN_RESPONSE: i32 = 21
+pub const EV_SIDEBAR_CYCLE: i32 = 22
+
+pub const MAX_WORKERS: i32 = 16
+
+pub const MODE_NORMAL: i32 = 0
+pub const MODE_INSERT: i32 = 1
+pub const MODE_COMMAND: i32 = 2
+pub const MODE_HINT: i32 = 3
+pub const MODE_FIND: i32 = 4
+pub const MODE_PASSTHROUGH: i32 = 5
+
+pub const MOD_CTRL: i32 = 1
+pub const MOD_ALT: i32 = 2
+pub const MOD_SHIFT: i32 = 4
+pub const MOD_SUPER: i32 = 8
+
+pub const LOAD_STARTED: i64 = 0
+pub const LOAD_REDIRECTED: i64 = 1
+pub const LOAD_COMMITTED: i64 = 2
+pub const LOAD_FINISHED: i64 = 3
+
+pub const MAX_VIEWS: i32 = 32
+
+pub const ROW_STATUS: u8 = 0
+pub const ROW_MUTED: u8 = 1
+pub const ROW_ERROR: u8 = 2
+pub const ROW_ACCENT: u8 = 3
+pub const ROW_INPUT: u8 = 4
+pub const ROW_COMPLETION: u8 = 5
+pub const ROW_SELECTED: u8 = 6
+pub const ROW_WARNING: u8 = 7
+pub const ROW_SUCCESS: u8 = 8
+
+pub extern service Shim {
+    fn app_start(app_id: [u8], width: i32, height: i32) -> i32 = "blouse_app_start"
+    fn next_event(mut ev: RawEvent) -> i32 = "blouse_next_event"
+    fn event_text_len() -> u64 = "blouse_event_text_len"
+    fn event_text_copy(mut buf: [u8]) -> u64 = "blouse_event_text_copy"
+    fn quit() = "blouse_quit"
+    fn present_window() = "blouse_present_window"
+    fn system_dark() -> i32 = "blouse_system_dark"
+    fn set_fullscreen(enabled: i32) = "blouse_set_fullscreen"
+
+    fn set_palette(colors: [u32]) = "blouse_set_palette"
+    fn clear_palette() = "blouse_clear_palette"
+    fn read_colors(mut colors: [u32]) -> i32 = "blouse_read_colors"
+    fn set_font(font: [u8]) = "blouse_set_font"
+    fn set_mode(mode: i32) = "blouse_set_mode"
+    fn set_panel(text: [u8], styles: [u8], cursor_on: i32) = "blouse_set_panel"
+    fn set_tabs(active: i32, titles: [u8], count: i32, ids: [i32]) = "blouse_set_tabs"
+    fn set_title(title: [u8]) = "blouse_set_title"
+    fn sidebar_set(mode: i32) = "blouse_sidebar_set"
+    fn sidebar_get() -> i32 = "blouse_sidebar_get"
+
+    fn view_new(id: i32, user_script: [u8]) -> i32 = "blouse_view_new"
+    fn view_close(id: i32) = "blouse_view_close"
+    fn view_show(id: i32) = "blouse_view_show"
+    fn view_load(id: i32, uri: [u8]) = "blouse_view_load"
+    fn view_back(id: i32) = "blouse_view_back"
+    fn view_forward(id: i32) = "blouse_view_forward"
+    fn view_reload(id: i32) = "blouse_view_reload"
+    fn view_stop(id: i32) = "blouse_view_stop"
+    fn view_focus(id: i32) = "blouse_view_focus"
+    fn view_eval(id: i32, js: [u8]) = "blouse_view_eval"
+    fn view_find(id: i32, text: [u8], forward: i32, again: i32) = "blouse_view_find"
+    fn view_find_stop(id: i32) = "blouse_view_find_stop"
+    fn view_zoom(id: i32, factor: f64) = "blouse_view_zoom"
+
+    fn clipboard_set(text: [u8]) = "blouse_clipboard_set"
+    fn clipboard_get() = "blouse_clipboard_get"
+
+    fn worker_send(id: i32, data: [u8]) -> i32 = "blouse_worker_send"
+    fn worker_close(id: i32) = "blouse_worker_close"
+}
+
+/// Thread-safe queue calls used only from plugin worker threads.
+pub shareable extern service Workers {
+    fn wait(id: i32) -> i64 = "blouse_worker_wait"
+    fn take(id: i32, mut buf: [u8]) -> u64 = "blouse_worker_take"
+    fn reply(id: i32, data: [u8]) = "blouse_worker_reply"
+}

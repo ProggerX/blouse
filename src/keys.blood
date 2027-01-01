@@ -1,0 +1,215 @@
+/// Key token normalization and the default modal keymap.
+namespace blouse
+
+pub struct KeyBinding {
+    seq: str,
+    command: str,
+}
+
+fn kv_escape() -> u32 { 0xff1bu32 }
+fn kv_tab() -> u32 { 0xff09u32 }
+fn kv_backtab() -> u32 { 0xfe20u32 }
+fn kv_return() -> u32 { 0xff0du32 }
+fn kv_kp_enter() -> u32 { 0xff8du32 }
+fn kv_backspace() -> u32 { 0xff08u32 }
+fn kv_delete() -> u32 { 0xffffu32 }
+fn kv_page_up() -> u32 { 0xff55u32 }
+fn kv_page_down() -> u32 { 0xff56u32 }
+fn kv_home() -> u32 { 0xff50u32 }
+fn kv_end() -> u32 { 0xff57u32 }
+fn kv_left() -> u32 { 0xff51u32 }
+fn kv_up() -> u32 { 0xff52u32 }
+fn kv_right() -> u32 { 0xff53u32 }
+fn kv_down() -> u32 { 0xff54u32 }
+fn kv_f1() -> u32 { 0xffbeu32 }
+fn kv_f12() -> u32 { 0xffc9u32 }
+
+/// Special key name without angle brackets, or "" for ordinary keys.
+pub fn key_special_name(keyval: u32) -> str {
+    if keyval == kv_escape() { return "Escape" }
+    if keyval == kv_tab() { return "Tab" }
+    if keyval == kv_backtab() { return "Tab" }
+    if keyval == kv_return() || keyval == kv_kp_enter() { return "Return" }
+    if keyval == kv_backspace() { return "BackSpace" }
+    if keyval == kv_delete() { return "Delete" }
+    if keyval == kv_page_up() { return "PageUp" }
+    if keyval == kv_page_down() { return "PageDown" }
+    if keyval == kv_home() { return "Home" }
+    if keyval == kv_end() { return "End" }
+    if keyval == kv_left() { return "Left" }
+    if keyval == kv_up() { return "Up" }
+    if keyval == kv_right() { return "Right" }
+    if keyval == kv_down() { return "Down" }
+    if keyval >= kv_f1() && keyval <= kv_f12() {
+        let n = keyval - kv_f1() + 1u32
+        return "F${n}"
+    }
+    ""
+}
+
+fn key_ascii_lower_from_keyval(keyval: u32) -> str {
+    if keyval >= 65u32 && keyval <= 90u32 {
+        return std.text.from_scalar(keyval + 32u32)
+    }
+    if keyval >= 97u32 && keyval <= 122u32 {
+        return std.text.from_scalar(keyval)
+    }
+    if keyval >= 33u32 && keyval <= 126u32 {
+        return std.text.from_scalar(keyval)
+    }
+    if keyval == 32u32 { return "Space" }
+    ""
+}
+
+fn key_mods_token(mods: i32, name: str) -> str {
+    let out = "<"
+    if (mods & MOD_CTRL) != 0 { out.push("Ctrl-") }
+    if (mods & MOD_ALT) != 0 { out.push("Alt-") }
+    if (mods & MOD_SUPER) != 0 { out.push("Super-") }
+    if (mods & MOD_SHIFT) != 0 { out.push("Shift-") }
+    out.push(name)
+    out.push(">")
+    out
+}
+
+/// Normal-mode key token: printable characters as-is, special/combined keys
+/// as `<Modifier-Name>` (for example `<Ctrl-d>`, `<Shift-Tab>`).
+pub fn key_normal_token(ev: RawEvent) -> str {
+    let special = key_special_name(ev.keyval)
+    let ctrl_like = (ev.mods & (MOD_CTRL | MOD_ALT | MOD_SUPER)) != 0
+    let shift = (ev.mods & MOD_SHIFT) != 0 || ev.keyval == kv_backtab()
+    let effective_mods = if shift { ev.mods | MOD_SHIFT } else { ev.mods }
+    if ctrl_like {
+        let base = if special.len() > 0 {
+            special
+        } else {
+            key_ascii_lower_from_keyval(ev.keyval)
+        }
+        if base.len() > 0 { return key_mods_token(effective_mods, base) }
+        return ""
+    }
+    if special.len() > 0 {
+        if shift { return key_mods_token(MOD_SHIFT, special) }
+        return "<${special}>"
+    }
+    if ev.unicode == 32u32 {
+        if shift { return "<Shift-Space>" }
+        return "<Space>"
+    }
+    if ev.unicode >= 32u32 {
+        return std.text.from_scalar(ev.unicode)
+    }
+    ""
+}
+
+/// Token used while editing a prompt. Printable keys are returned as their
+/// text; special and Ctrl/Alt/Super combinations use `<...>` tokens.
+pub fn key_prompt_token(ev: RawEvent) -> str {
+    let special = key_special_name(ev.keyval)
+    let ctrl_like = (ev.mods & (MOD_CTRL | MOD_ALT | MOD_SUPER)) != 0
+    let shift = (ev.mods & MOD_SHIFT) != 0 || ev.keyval == kv_backtab()
+    if ctrl_like {
+        let base = if special.len() > 0 {
+            special
+        } else {
+            key_ascii_lower_from_keyval(ev.keyval)
+        }
+        if base.len() > 0 { return key_mods_token(ev.mods, base) }
+        return ""
+    }
+    if special.len() > 0 {
+        if special == "Tab" && shift { return "<Shift-Tab>" }
+        return "<${special}>"
+    }
+    if ev.unicode >= 32u32 {
+        return std.text.from_scalar(ev.unicode)
+    }
+    ""
+}
+
+pub fn default_keymap() -> Vec<KeyBinding> {
+    let b: Vec<KeyBinding> = []
+    // Scrolling
+    b.push(KeyBinding { seq: "j", command: "scroll-down" })
+    b.push(KeyBinding { seq: "k", command: "scroll-up" })
+    b.push(KeyBinding { seq: "h", command: "scroll-left" })
+    b.push(KeyBinding { seq: "l", command: "scroll-right" })
+    b.push(KeyBinding { seq: "gg", command: "scroll-top" })
+    b.push(KeyBinding { seq: "G", command: "scroll-bottom" })
+    b.push(KeyBinding { seq: "<Ctrl-d>", command: "scroll-half-down" })
+    b.push(KeyBinding { seq: "<Ctrl-u>", command: "scroll-half-up" })
+    b.push(KeyBinding { seq: "<Ctrl-f>", command: "scroll-page-down" })
+    b.push(KeyBinding { seq: "<Ctrl-b>", command: "scroll-page-up" })
+    b.push(KeyBinding { seq: "<Space>", command: "scroll-page-down" })
+    b.push(KeyBinding { seq: "<Shift-Space>", command: "scroll-page-up" })
+    // Navigation
+    b.push(KeyBinding { seq: "H", command: "back" })
+    b.push(KeyBinding { seq: "L", command: "forward" })
+    b.push(KeyBinding { seq: "r", command: "reload" })
+    b.push(KeyBinding { seq: "<Ctrl-r>", command: "reload" })
+    b.push(KeyBinding { seq: "<Ctrl-x>", command: "stop" })
+    // Modes and prompts
+    b.push(KeyBinding { seq: "i", command: "insert" })
+    b.push(KeyBinding { seq: ":", command: "prompt-command" })
+    b.push(KeyBinding { seq: "o", command: "prompt-open" })
+    b.push(KeyBinding { seq: "O", command: "prompt-open-new-tab" })
+    b.push(KeyBinding { seq: "go", command: "prompt-edit-url" })
+    b.push(KeyBinding { seq: "/", command: "prompt-find" })
+    b.push(KeyBinding { seq: "n", command: "find-next" })
+    b.push(KeyBinding { seq: "N", command: "find-prev" })
+    b.push(KeyBinding { seq: "f", command: "hint" })
+    b.push(KeyBinding { seq: "F", command: "hint-new-tab" })
+    // Tabs
+    b.push(KeyBinding { seq: "t", command: "tab-new" })
+    b.push(KeyBinding { seq: "d", command: "tab-close" })
+    b.push(KeyBinding { seq: "gt", command: "tab-next" })
+    b.push(KeyBinding { seq: "gT", command: "tab-prev" })
+    b.push(KeyBinding { seq: "g0", command: "tab-first" })
+    b.push(KeyBinding { seq: "g$", command: "tab-last" })
+    b.push(KeyBinding { seq: "<Ctrl-t>", command: "tab-new" })
+    b.push(KeyBinding { seq: "<Ctrl-w>", command: "tab-close" })
+    b.push(KeyBinding { seq: "<Ctrl-Tab>", command: "tab-next" })
+    b.push(KeyBinding { seq: "<Ctrl-PageDown>", command: "tab-next" })
+    b.push(KeyBinding { seq: "<Ctrl-Shift-Tab>", command: "tab-prev" })
+    b.push(KeyBinding { seq: "<Ctrl-PageUp>", command: "tab-prev" })
+    b.push(KeyBinding { seq: "<Ctrl-Home>", command: "tab-first" })
+    b.push(KeyBinding { seq: "<Ctrl-End>", command: "tab-last" })
+    b.push(KeyBinding { seq: "<Alt-1>", command: "tab-select 1" })
+    b.push(KeyBinding { seq: "<Alt-2>", command: "tab-select 2" })
+    b.push(KeyBinding { seq: "<Alt-3>", command: "tab-select 3" })
+    b.push(KeyBinding { seq: "<Alt-4>", command: "tab-select 4" })
+    b.push(KeyBinding { seq: "<Alt-5>", command: "tab-select 5" })
+    b.push(KeyBinding { seq: "<Alt-6>", command: "tab-select 6" })
+    b.push(KeyBinding { seq: "<Alt-7>", command: "tab-select 7" })
+    b.push(KeyBinding { seq: "<Alt-8>", command: "tab-select 8" })
+    b.push(KeyBinding { seq: "<Alt-9>", command: "tab-select 9" })
+    // Clipboard and zoom
+    b.push(KeyBinding { seq: "y", command: "yank-url" })
+    b.push(KeyBinding { seq: "p", command: "open-clipboard" })
+    b.push(KeyBinding { seq: "P", command: "open-clipboard-new-tab" })
+    b.push(KeyBinding { seq: "+", command: "zoom-in" })
+    b.push(KeyBinding { seq: "=", command: "zoom-in" })
+    b.push(KeyBinding { seq: "-", command: "zoom-out" })
+    // Window and lifecycle
+    b.push(KeyBinding { seq: "<F9>", command: "sidebar-toggle" })
+    b.push(KeyBinding { seq: "<F11>", command: "fullscreen-toggle" })
+    b.push(KeyBinding { seq: "<Ctrl-q>", command: "quit" })
+    b.push(KeyBinding { seq: "<Escape>", command: "cancel" })
+    b
+}
+
+pub fn keymap_lookup(bindings: Vec<KeyBinding>, seq: str) -> Option<str> {
+    for i in 0..bindings.len() {
+        if bindings[i].seq == seq { return .Some(bindings[i].command.clone()) }
+    }
+    .None
+}
+
+pub fn keymap_has_prefix(bindings: Vec<KeyBinding>, prefix: str) -> bool {
+    for i in 0..bindings.len() {
+        if bindings[i].seq.starts_with(prefix) && bindings[i].seq.len() > prefix.len() {
+            return true
+        }
+    }
+    false
+}

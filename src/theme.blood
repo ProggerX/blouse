@@ -1,0 +1,394 @@
+/// Base16 theme parsing and selection.
+///
+/// Supports the legacy Base16 builder dialect (`scheme`, `author`, top-level
+/// `base00`..`base0F`) and the Tinted Theming dialect (`system: base16`,
+/// `name`, `variant`, nested `palette`). Hex values may include `#`.
+namespace blouse
+
+@derive(Copy, Eq)
+pub enum ThemeVariant { Light, Dark }
+
+pub struct Theme {
+    name: str,
+    slug: str,
+    author: str,
+    variant: ThemeVariant,
+    palette: [u32; 16],
+}
+
+pub const DEFAULT_LIGHT_SLUG: str = "arroz-con-dulce"
+pub const DEFAULT_DARK_SLUG: str = "gruvbox-material-dark-medium"
+
+pub const DEFAULT_LIGHT_YAML: str = """
+system: "base16"
+name: "Arroz con Dulce"
+slug: "arroz-con-dulce"
+author: "Richard Martinez"
+variant: "light"
+palette:
+  base00: "#FFF8E7"
+  base01: "#F7EBD3"
+  base02: "#EAD6B8"
+  base03: "#C8A77A"
+  base04: "#765B45"
+  base05: "#4A2C20"
+  base06: "#321C14"
+  base07: "#21110B"
+  base08: "#A11D48"
+  base09: "#A3470A"
+  base0A: "#855500"
+  base0B: "#A2380C"
+  base0C: "#98263E"
+  base0D: "#5940A0"
+  base0E: "#8C1F68"
+  base0F: "#653221"
+"""
+
+pub const DEFAULT_DARK_YAML: str = """
+system: "base16"
+name: "Gruvbox Material Dark, Medium"
+author: "Mayush Kumar, sainnhe"
+variant: "dark"
+palette:
+  base00: "#292828"
+  base01: "#32302f"
+  base02: "#504945"
+  base03: "#665c54"
+  base04: "#bdae93"
+  base05: "#ddc7a1"
+  base06: "#ebdbb2"
+  base07: "#fbf1c7"
+  base08: "#ea6962"
+  base09: "#e78a4e"
+  base0A: "#d8a657"
+  base0B: "#a9b665"
+  base0C: "#89b482"
+  base0D: "#7daea3"
+  base0E: "#d3869b"
+  base0F: "#bd6f3e"
+"""
+
+fn theme_trim(s: str) -> str { s.trim() }
+
+/// Strip a YAML comment while respecting single and double quoted scalars.
+fn theme_strip_comment(line: str) -> str {
+    let in_single = false
+    let in_double = false
+    let escaped = false
+    let cut = line.len()
+    for i in 0..line.len() {
+        let b = line.byte(i)
+        if in_double {
+            if escaped {
+                escaped = false
+            } else if b == '\\' {
+                escaped = true
+            } else if b == '"' {
+                in_double = false
+            }
+        } else if in_single {
+            if b == '\'' { in_single = false }
+        } else if b == '"' {
+            in_double = true
+        } else if b == '\'' {
+            in_single = true
+        } else if b == '#' {
+            if i == 0 || line.byte(i - 1) == ' ' || line.byte(i - 1) == '\t' {
+                cut = i
+                break
+            }
+        }
+    }
+    line[0..cut].trim()
+}
+
+fn theme_unquote(raw: str) -> str {
+    let v = raw.trim()
+    if v.len() >= 2 {
+        let first = v.byte(0)
+        let last = v.byte(v.len() - 1)
+        if (first == '"' && last == '"') || (first == '\'' && last == '\'') {
+            return v[1..v.len() - 1].clone()
+        }
+    }
+    v.clone()
+}
+
+fn theme_hex_digit(b: u8) -> Option<u32> {
+    if b >= '0' && b <= '9' { return .Some((b - '0').to_u32()) }
+    if b >= 'a' && b <= 'f' { return .Some((b - 'a' + 10u8).to_u32()) }
+    if b >= 'A' && b <= 'F' { return .Some((b - 'A' + 10u8).to_u32()) }
+    .None
+}
+
+pub fn theme_parse_hex(raw: str) -> Option<u32> {
+    let s = raw.trim()
+    let start = if s.starts_with("#") { 1u64 } else { 0u64 }
+    if s.len() < start || s.len() - start != 6 { return .None }
+    let value = 0u32
+    for i in 0..6u64 {
+        let b = s.byte(start + i)
+        let .Some(d) = theme_hex_digit(b) else { return .None }
+        value = (value << 4u32) | d
+    }
+    .Some(value)
+}
+
+fn theme_slugify(text: str) -> str {
+    let lower = std.text.ascii_lower_str(text)
+    let out = ""
+    let prev_dash = false
+    for i in 0..lower.len() {
+        let b = lower.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+        if ok {
+            out.push(lower[i..i + 1])
+            prev_dash = false
+        } else if !prev_dash && out.len() > 0 {
+            out.push("-")
+            prev_dash = true
+        }
+    }
+    let end = out.len()
+    while end > 0 && out.byte(end - 1) == '-' {
+        end -= 1
+    }
+    out[0..end].clone()
+}
+
+fn theme_luminance(color: u32) -> u32 {
+    let r = (color >> 16u32) & 0xFFu32
+    let g = (color >> 8u32) & 0xFFu32
+    let b = color & 0xFFu32
+    r * 299u32 + g * 587u32 + b * 114u32
+}
+
+fn theme_key_index(key: str) -> Option<u64> {
+    if key.len() != 6 || !key.starts_with("base") { return .None }
+    let d0 = theme_hex_digit(key.byte(4))?
+    let d1 = theme_hex_digit(key.byte(5))?
+    let idx = (d0 << 4u32) | d1
+    if idx >= 16u32 { return .None }
+    .Some(idx.to_u64())
+}
+
+/// Parses either Base16 YAML dialect. Returns a readable error on invalid input.
+pub fn theme_parse(text: str) -> Result<Theme, str> {
+    let seen: [bool; 16] = [false; 16]
+    let palette: [u32; 16] = [0u32; 16]
+    let name = ""
+    let slug = ""
+    let author = ""
+    let variant_raw = ""
+    let system_raw = ""
+    let line_no = 0u64
+
+    for line in text.lines() {
+        line_no += 1
+        let raw = theme_strip_comment(line)
+        if raw.len() == 0 || raw == "---" || raw == "..." { continue }
+        // Ignore list items or unknown structure that is not a key: value pair.
+        if !raw.contains(":") {
+            return .Err("line ${line_no}: expected key: value")
+        }
+        let colon = raw.find(":") ?? 0u64
+        let raw_key = raw[0..colon]
+        let key = raw_key.trim()
+        let raw_val = raw[colon + 1..raw.len()]
+        let val = theme_unquote(raw_val)
+
+        if key == "palette" && val.len() == 0 { continue }
+        if key.starts_with("base") && key.len() == 6 {
+            let .Some(idx) = theme_key_index(key) else {
+                return .Err("line ${line_no}: unknown palette key '${key}'")
+            }
+            let .Some(color) = theme_parse_hex(val) else {
+                return .Err("line ${line_no}: invalid hex color for ${key}: '${val}'")
+            }
+            palette[idx] = color
+            seen[idx] = true
+            continue
+        }
+        if key == "system" {
+            system_raw = val
+        } else if key == "name" || key == "scheme" {
+            if name.len() == 0 || key == "name" { name = val }
+        } else if key == "slug" {
+            slug = val
+        } else if key == "author" {
+            author = val
+        } else if key == "variant" {
+            variant_raw = std.text.ascii_lower_str(val)
+        }
+    }
+
+    if system_raw.len() > 0 && std.text.ascii_lower_str(system_raw) != "base16" {
+        return .Err("unsupported scheme system '${system_raw}' (expected base16)")
+    }
+    for i in 0..16u64 {
+        if !seen[i] {
+            let slot = "0123456789ABCDEF"
+            return .Err("missing palette slot base0${slot[i..i + 1]}")
+        }
+    }
+    if name.len() == 0 {
+        return .Err("missing theme name (name or scheme)")
+    }
+    let final_slug = if slug.len() > 0 { slug } else { theme_slugify(name) }
+    if final_slug.len() == 0 {
+        return .Err("theme has an empty slug")
+    }
+    let variant = if variant_raw == "light" {
+        ThemeVariant.Light
+    } else if variant_raw == "dark" {
+        ThemeVariant.Dark
+    } else if variant_raw.len() > 0 {
+        return .Err("invalid variant '${variant_raw}' (expected light or dark)")
+    } else if theme_luminance(palette[0]) >= 127500u32 {
+        ThemeVariant.Light
+    } else {
+        ThemeVariant.Dark
+    }
+    Result<Theme, str>.Ok(Theme {
+        name, slug: final_slug, author, variant, palette,
+    })
+}
+
+pub fn theme_builtin() -> Vec<Theme> {
+    let themes: Vec<Theme> = []
+    let light_fallback = Theme {
+        name: "Arroz con Dulce", slug: DEFAULT_LIGHT_SLUG, author: "Richard Martinez",
+        variant: ThemeVariant.Light,
+        palette: [0xFFF8E7, 0xF7EBD3, 0xEAD6B8, 0xC8A77A, 0x765B45, 0x4A2C20,
+                  0x321C14, 0x21110B, 0xA11D48, 0xA3470A, 0x855500, 0xA2380C,
+                  0x98263E, 0x5940A0, 0x8C1F68, 0x653221],
+    }
+    let light = match theme_parse(DEFAULT_LIGHT_YAML) {
+        .Ok(t) => t,
+        .Err(_) => light_fallback,
+    }
+    themes.push(light)
+    let dark_fallback = Theme {
+        name: "Gruvbox Material Dark, Medium", slug: DEFAULT_DARK_SLUG,
+        author: "Mayush Kumar, sainnhe", variant: ThemeVariant.Dark,
+        palette: [0x292828, 0x32302F, 0x504945, 0x665C54, 0xBDAE93, 0xDDC7A1,
+                  0xEBDBB2, 0xFBF1C7, 0xEA6962, 0xE78A4E, 0xD8A657, 0xA9B665,
+                  0x89B482, 0x7DAEA3, 0xD3869B, 0xBD6F3E],
+    }
+    let dark = match theme_parse(DEFAULT_DARK_YAML) {
+        .Ok(t) => t,
+        .Err(_) => dark_fallback,
+    }
+    themes.push(dark)
+    themes
+}
+
+fn theme_eq_ascii(a: str, b: str) -> bool {
+    std.text.eq_ignore_ascii_case(a, b)
+}
+
+/// Finds a theme by slug or display name, case-insensitively.
+pub fn theme_find_index(themes: Vec<Theme>, query: str) -> Option<u64> {
+    let q = query.trim()
+    for i in 0..themes.len() {
+        if theme_eq_ascii(themes[i].slug, q) || theme_eq_ascii(themes[i].name, q) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Adds a theme, replacing an existing entry with the same slug.
+pub fn theme_upsert(mut themes: Vec<Theme>, move theme: Theme) {
+    for i in 0..themes.len() {
+        if theme_eq_ascii(themes[i].slug, theme.slug) {
+            themes[i] = move theme
+            return
+        }
+    }
+    themes.push(move theme)
+}
+
+/// Default theme index for a light/dark preference: the bundled defaults if present,
+/// otherwise the first theme of the matching variant, otherwise index 0.
+pub fn theme_default_index(themes: Vec<Theme>, dark: bool) -> u64 {
+    let wanted = if dark { DEFAULT_DARK_SLUG } else { DEFAULT_LIGHT_SLUG }
+    if theme_find_index(themes, wanted) is .Some(i) { return i }
+    let variant = if dark { ThemeVariant.Dark } else { ThemeVariant.Light }
+    for j in 0..themes.len() {
+        if themes[j].variant == variant { return j }
+    }
+    0
+}
+
+/// Returns the variant preference for an explicit "light"/"dark" selector.
+pub fn theme_variant_selector(query: str) -> Option<bool> {
+    if theme_eq_ascii(query, "light") { return .Some(false) }
+    if theme_eq_ascii(query, "dark") { return .Some(true) }
+    .None
+}
+
+/// Reads and parses one theme file.
+pub fn theme_load_file(path: str) -> Result<Theme, str> needs { std.sys.Fs } {
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { kind, .. } => return .Err("${path}: ${std.sys.IoKind.message(kind)}"),
+        std.Malformed { .. } => return .Err("${path}: file is not valid UTF-8"),
+    }
+    match theme_parse(text) {
+        .Ok(t) => .Ok(t),
+        .Err(msg) => .Err("${path}: ${msg}"),
+    }
+}
+
+/// Splits a colon-separated environment path list.
+pub fn theme_env_paths(name: str) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    let .Some(raw) = std.sys.Env.var(name) else { return out }
+    for part in raw.split(":") {
+        let p = part.trim()
+        if p.len() > 0 { out.push(p.clone()) }
+    }
+    out
+}
+
+/// Loads every *.yaml / *.yml theme in the given directories. Invalid files are
+/// reported in `errors` without preventing other themes from loading.
+pub fn theme_load_dirs(mut themes: Vec<Theme>, dirs: Vec<str>, mut errors: Vec<str>) needs { std.sys.Fs } {
+    for d in dirs {
+        let dir = d.trim()
+        if dir.len() == 0 { continue }
+        let entries: Vec<std.sys.DirEntry> = try {
+            std.sys.Fs.list(dir)?
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                if !(kind is std.sys.IoKind.NotFound) {
+                    errors.push("${dir}: ${std.sys.IoKind.message(kind)}")
+                }
+                continue
+            },
+        }
+        for e in entries {
+            if e.kind is .File && (e.name.ends_with(".yaml") || e.name.ends_with(".yml")) {
+                let path = std.path.join(dir, e.name)
+                match theme_load_file(path) {
+                    .Ok(t) => theme_upsert(mut themes, t),
+                    .Err(msg) => errors.push(msg),
+                }
+            }
+        }
+    }
+}
+
+/// Loads a single theme from an explicit file path and makes it available.
+pub fn theme_load_explicit(mut themes: Vec<Theme>, path: str) -> Result<str, str> needs { std.sys.Fs } {
+    match theme_load_file(path) {
+        .Ok(t) => {
+            let slug = t.slug.clone()
+            theme_upsert(mut themes, t)
+            .Ok(slug)
+        },
+        .Err(msg) => .Err(msg),
+    }
+}

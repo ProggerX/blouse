@@ -1,0 +1,82 @@
+/// Chrome rendering: one Adwaita bottom panel, one Base16/system palette.
+namespace blouse
+
+pub fn ui_prompt_prefix(kind: PromptKind) -> str {
+    if kind == PromptKind.Command { return ":" }
+    if kind == PromptKind.Find { return "/" }
+    if kind == PromptKind.OpenNewTab { return "open (new tab) " }
+    if kind == PromptKind.Open || kind == PromptKind.EditUrl { return "open " }
+    ""
+}
+
+fn ui_status_text(app: App) -> str {
+    let label = app_mode_label(app)
+    let base = if app.status.len() > 0 {
+        app.status.clone()
+    } else if app.active < app.tabs.len() {
+        let t = app.tabs[app.active]
+        let u = t.url.clone()
+        if u.len() == 0 || u == "about:blank" {
+            if t.title.len() > 0 && t.title != "New Tab" { t.title.clone() } else { "New Tab" }
+        } else {
+            u
+        }
+    } else {
+        "New Tab"
+    }
+    let suffix = if app.active < app.tabs.len() && app.tabs[app.active].loading {
+        let p = app.tabs[app.active].progress
+        if p > 0 { "  loading ${p}%" } else { "  loading" }
+    } else {
+        ""
+    }
+    "${label} ${base}${suffix}"
+}
+
+/// Renders tabs, title, panel, and C input mode. Called only when state is dirty.
+pub fn ui_render(mut app: App) needs { Shim } {
+    app_sync_mode(app)
+
+    let title = app_active_title(app)
+    Shim.set_title(std.bytes.of_str(title))
+
+    let titles = ""
+    let ids: Vec<i32> = []
+    for i in 0..app.tabs.len() {
+        if i > 0 { titles.push("\n") }
+        titles.push(app.tabs[i].title)
+        ids.push(app.tabs[i].id)
+    }
+    Shim.set_tabs(app.active.to_i32(), std.bytes.of_str(titles), app.tabs.len().to_i32(), ids)
+
+    let text = ""
+    let styles: Vec<u8> = []
+    if app.prompt != PromptKind.None {
+        let count = app.completions.len()
+        let visible = 8u64
+        let start = if count > visible && app.comp_index >= visible { app.comp_index - visible + 1u64 } else { 0u64 }
+        let end = if start + visible < count { start + visible } else { count }
+        for j in start..end {
+            if text.len() > 0 { text.push("\n") }
+            if j == app.comp_index {
+                text.push("> ")
+                styles.push(ROW_SELECTED)
+            } else {
+                text.push("  ")
+                styles.push(ROW_COMPLETION)
+            }
+            text.push(app.completions[j])
+        }
+        if text.len() > 0 { text.push("\n") }
+        text.push(ui_prompt_prefix(app.prompt))
+        text.push(app.input)
+        styles.push(ROW_INPUT)
+        Shim.set_panel(std.bytes.of_str(text), styles, 1)
+    } else {
+        let line = ui_status_text(app)
+        text.push(line)
+        styles.push(app.status_style)
+        Shim.set_panel(std.bytes.of_str(text), styles, 0)
+    }
+    app.dirty = false
+}

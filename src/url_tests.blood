@@ -1,0 +1,36 @@
+/// Tests for URL normalization and query encoding.
+namespace blouse
+
+test "explicit schemes pass through" {
+    assert url_normalize("https://example.com/a?b=1#c") == "https://example.com/a?b=1#c"
+    assert url_normalize("  http://localhost:8080/  ") == "http://localhost:8080/"
+    assert url_normalize("about:blank") == "about:blank"
+    assert url_normalize("file:///tmp/x.html") == "file:///tmp/x.html"
+}
+
+test "host-like input gets https, local hosts get http" {
+    assert url_normalize("example.com") == "https://example.com"
+    assert url_normalize("example.com/path?q=1") == "https://example.com/path?q=1"
+    assert url_normalize("localhost:3000") == "http://localhost:3000"
+    assert url_normalize("127.0.0.1:8080/x") == "http://127.0.0.1:8080/x"
+}
+
+test "everything else becomes a DuckDuckGo search" {
+    assert url_normalize("hello world") == "https://duckduckgo.com/?q=hello+world"
+    assert url_normalize("bloodlang") == "https://duckduckgo.com/?q=bloodlang"
+    assert url_normalize("a&b=c/ü") == "https://duckduckgo.com/?q=a%26b%3Dc%2F%C3%BC"
+    assert url_normalize("   ") == ""
+}
+
+test "query encoding keeps unreserved bytes" {
+    assert url_query_encode("azAZ09-_.~") == "azAZ09-_.~"
+    assert url_query_encode("a b+c") == "a+b%2Bc"
+}
+
+test "internal addresses are excluded from history" {
+    assert url_is_internal("about:blank")
+    assert url_is_internal("blouse:start")
+    assert url_is_internal("")
+    assert !url_is_internal("https://example.com/")
+}
+

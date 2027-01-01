@@ -1,0 +1,458 @@
+/// Blouse entry point, event loop, and engine-event handling.
+namespace blouse
+
+const VERSION: str = "0.1.0"
+const DEFAULT_FONT: str = "monospace 11"
+
+fn event_text() -> str needs { Shim } {
+    let n = Shim.event_text_len()
+    if n == 0 { return "" }
+    let buf = std.bytes.Bytes.zeroed(n)
+    let _ = Shim.event_text_copy(mut buf)
+    std.text.from_utf8_slice(buf.view_of()) ?? ""
+}
+
+fn fallback_page_script() -> str {
+    "window.__blouse={setColors:function(){},scrollSteps:function(){},scrollHalf:function(){},scrollPage:function(){},scrollEdge:function(){},scrollHorizontal:function(){},scrollCancel:function(){},hintsStart:function(){try{window.webkit.messageHandlers.blouse.postMessage('hint-none')}catch(e){}},hintsCancel:function(){}};"
+}
+
+fn load_page_script() -> str needs { std.sys.Fs, std.sys.Env } {
+    let dir = std.sys.Env.var("BLOUSE_DATA_DIR") ?? "share/blouse"
+    let path = std.path.join(dir, "page-helper.js")
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => return fallback_page_script(),
+        std.Malformed { .. } => return fallback_page_script(),
+    }
+    if text.len() == 0 { fallback_page_script() } else { text }
+}
+
+fn state_dir() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_STATE_HOME") is .Some(x) {
+        if x.trim().len() > 0 { return .Some(std.path.join(x.trim(), "blouse")) }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if home.trim().len() > 0 {
+            let base = std.path.join(home.trim(), ".local/state")
+            return .Some(std.path.join(base, "blouse"))
+        }
+    }
+    .None
+}
+
+fn history_load() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let .Some(dir) = state_dir() else { return [] }
+    let path = std.path.join(dir, "history")
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => return [],
+        std.Malformed { .. } => return [],
+    }
+    history_parse(text)
+}
+
+fn history_save(recent: Vec<str>) needs { std.sys.Fs, std.sys.Env } {
+    let .Some(dir) = state_dir() else { return }
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        let path = std.path.join(dir, "history")
+        std.sys.write_text(path, history_serialize(recent))?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+}
+
+fn error_note(errors: Vec<str>) -> str {
+    if errors.len() == 0 { return "" }
+    "Theme error: ${errors[0]}"
+}
+
+/// Loads the startup theme into the running app. File paths and explicit theme
+/// names are supported; unknown names fall back to the system theme.
+fn apply_startup_theme(mut app: App, spec: str) -> str needs { Shim, std.sys.Fs } {
+    let want = spec.trim()
+    if want.len() == 0 || std.text.eq_ignore_ascii_case(want, "system") {
+        let _ = app_set_theme(mut app, "system")
+        return ""
+    }
+    if want.contains("/") || want.ends_with(".yaml") || want.ends_with(".yml") {
+        match theme_load_explicit(mut app.themes, want) {
+            .Ok(slug) => {
+                if app_set_theme(mut app, slug) { return "" }
+                let _ = app_set_theme(mut app, "system")
+                return "Theme error: could not apply ${want}"
+            },
+            .Err(msg) => {
+                let _ = app_set_theme(mut app, "system")
+                return "Theme error: ${msg}"
+            },
+        }
+    }
+    if app_set_theme(mut app, want) { return "" }
+    let _ = app_set_theme(mut app, "system")
+    "Theme not found: ${want} (using system theme)"
+}
+
+fn handle_normal_key(mut app: App, ev: RawEvent) needs { Shim, std.sys.Fs, std.sys.Env } {
+    let token = key_normal_token(ev)
+    if token.len() == 0 { return }
+    let bindings = app_keymap(app)
+
+    // Count prefix (no leading zero; digits are only counts while no pending keys).
+    if app.pending.len() == 0 && token.len() == 1 {
+        let b = token.byte(0)
+        if b >= '0' && b <= '9' {
+            if b == '0' && !app.has_count { return }
+            let d = (b - '0').to_u64()
+            if app.has_count {
+                if app.count < 100000u64 { app.count = app.count * 10u64 + d }
+            } else {
+                app.count = d
+                app.has_count = true
+            }
+            app.dirty = true
+            return
+        }
+    }
+
+    let candidate = app.pending.clone()
+    candidate.push(token)
+    if keymap_lookup(bindings, candidate) is .Some(command) {
+        let c = if app.has_count { app.count } else { 0u64 }
+        app.pending = ""
+        app.count = 0u64
+        app.has_count = false
+        execute_command(mut app, command, c)
+        return
+    }
+    if keymap_has_prefix(bindings, candidate) {
+        app.pending = candidate
+        app.dirty = true
+        return
+    }
+    if app.pending.len() > 0 {
+        app.pending = ""
+        app.count = 0u64
+        app.has_count = false
+        app_set_status(mut app, "Unknown key sequence: ${candidate}", ROW_ERROR)
+    }
+}
+
+fn handle_page_message(mut app: App, msg: str) needs { Shim } {
+    let lines = msg.lines()
+    if lines.len() == 0 { return }
+    let kind = lines[0].trim()
+    if kind == "editable-focus" {
+        if app.prompt == PromptKind.None && app.mode == Mode.Normal {
+            app.mode = Mode.Insert
+            app.dirty = true
+        }
+    } else if kind == "editable-blur" {
+        if app.mode == Mode.Insert {
+            app.mode = Mode.Normal
+            app.dirty = true
+        }
+    } else if kind == "hint-none" {
+        if app.mode == Mode.Hint {
+            app.mode = Mode.Normal
+            app_set_status(mut app, "No hints on this page", ROW_MUTED)
+        }
+    } else if kind == "hint-done" || kind == "hint-cancel" {
+        if app.mode == Mode.Hint {
+            app.mode = Mode.Normal
+            app.dirty = true
+        }
+    } else if kind == "hint-pick" {
+        if lines.len() >= 3 {
+            let new_tab = lines[1].trim() == "1"
+            let url = lines[2].trim().clone()
+            app.mode = Mode.Normal
+            app_open_url(mut app, url, new_tab)
+        } else if app.mode == Mode.Hint {
+            app.mode = Mode.Normal
+            app.dirty = true
+        }
+    }
+}
+
+fn handle_event(mut app: App, ev: RawEvent) needs { Shim, std.sys.Fs, std.sys.Env } {
+    let kind = ev.kind
+    let id = ev.a.to_i32()
+
+    if kind == EV_KEY {
+        if app.prompt != PromptKind.None {
+            let token = key_prompt_token(ev)
+            if token.len() > 0 { let _ = prompt_handle_token(mut app, token) }
+        } else if app.mode == Mode.Insert {
+            let token = key_normal_token(ev)
+            if token == "<Escape>" {
+                app.mode = Mode.Normal
+                app.dirty = true
+            }
+        } else if app.mode == Mode.Passthrough {
+            return
+        } else if app.mode == Mode.Normal {
+            handle_normal_key(mut app, ev)
+        }
+    } else if kind == EV_URI {
+        let uri = event_text()
+        if app_find_tab_index(app, id) is .Some(idx) {
+            app.tabs[idx].url = uri.clone()
+            if app.active == idx { app.dirty = true }
+        }
+    } else if kind == EV_TITLE {
+        let title = tab_sanitize_title(event_text())
+        if app_find_tab_index(app, id) is .Some(idx) {
+            app.tabs[idx].title = title
+            app.dirty = true
+        }
+    } else if kind == EV_LOAD_CHANGED {
+        let stage = ev.b
+        if app_find_tab_index(app, id) is .Some(idx) {
+            if stage == LOAD_STARTED {
+                app.tabs[idx].loading = true
+                app.tabs[idx].progress = 0i32
+                if app.active == idx && app.mode == Mode.Hint {
+                    // Navigation replaced the document; the hint overlay is gone.
+                    app.mode = Mode.Normal
+                }
+                app.dirty = true
+            } else if stage == LOAD_COMMITTED {
+                app_apply_page_colors(mut app)
+                app.dirty = true
+            } else if stage == LOAD_FINISHED {
+                app.tabs[idx].loading = false
+                app.tabs[idx].progress = 100i32
+                let url = app.tabs[idx].url.clone()
+                app_add_recent(mut app, url)
+                for w in 0..app.plugin_worker_count {
+                    app.outgoing_plugin.push(PluginRequest {
+                        worker: w, kind: PLUGIN_REQ_EVENT, handler: "",
+                        args: url.clone(), event: "load-finished", count: 0i64,
+                    })
+                }
+                if app.active == idx { app.dirty = true }
+            }
+        }
+    } else if kind == EV_LOAD_FAILED {
+        let msg = event_text()
+        if app_find_tab_index(app, id) is .Some(idx) {
+            app.tabs[idx].loading = false
+            if app.active == idx {
+                app_set_status(mut app, "Load failed: ${msg}", ROW_ERROR)
+            } else {
+                app.dirty = true
+            }
+        }
+    } else if kind == EV_PROGRESS {
+        if app_find_tab_index(app, id) is .Some(idx) {
+            app.tabs[idx].progress = ev.b.to_i32()
+            if app.active == idx { app.dirty = true }
+        }
+    } else if kind == EV_NEW_WINDOW {
+        let uri = event_text()
+        if uri.trim().len() > 0 {
+            app_open_url(mut app, uri, true)
+        }
+    } else if kind == EV_PAGE_MESSAGE {
+        handle_page_message(mut app, event_text())
+    } else if kind == EV_SYSTEM_THEME {
+        app.system_dark = ev.a != 0
+        if app.theme_active == "system" {
+            app_apply_page_colors(mut app)
+        }
+    } else if kind == EV_TAB_SELECT {
+        if ev.a >= 0 { app_select_tab(mut app, ev.a.to_u64()) }
+    } else if kind == EV_TAB_CLOSE {
+        if ev.a >= 0 { app_close_tab(mut app, ev.a.to_u64()) }
+    } else if kind == EV_NEW_TAB {
+        let _ = app_new_tab(mut app, "")
+    } else if kind == EV_FIND_RESULT {
+        if app_find_tab_index(app, id) is .Some(idx) && app.active == idx {
+            if ev.c != 0 {
+                let n = ev.b
+                if n > 0i64 {
+                    app_set_status(mut app, "Matches: ${n}", ROW_STATUS)
+                } else {
+                    app_set_status(mut app, "No matches", ROW_WARNING)
+                }
+            } else {
+                app_set_status(mut app, "No matches", ROW_WARNING)
+            }
+        }
+    } else if kind == EV_DOWNLOAD_STARTED {
+        let path = event_text()
+        app_set_status(mut app, "Downloading: ${path}", ROW_STATUS)
+    } else if kind == EV_DOWNLOAD_FINISHED {
+        let text = event_text()
+        if ev.a != 0 {
+            app_set_status(mut app, "Downloaded: ${text}", ROW_SUCCESS)
+        } else {
+            app_set_status(mut app, "Download failed: ${text}", ROW_ERROR)
+        }
+    } else if kind == EV_CLIPBOARD_TEXT {
+        let text = event_text()
+        let new_tab = app.clipboard_new_tab
+        app.clipboard_new_tab = false
+        if text.trim().len() > 0 {
+            app_open_url(mut app, text.trim(), new_tab)
+        } else {
+            app_set_status(mut app, "Clipboard is empty", ROW_ERROR)
+        }
+    } else if kind == EV_PROCESS_CRASH {
+        if app_find_tab_index(app, id) is .Some(idx) {
+            app.tabs[idx].loading = false
+            if app.active == idx {
+                app_set_status(mut app, "Page process crashed - press r to reload", ROW_ERROR)
+            }
+        }
+    } else if kind == EV_PLUGIN_RESPONSE {
+        plugin_apply_response(mut app, ev.a.to_u64(), event_text())
+    } else if kind == EV_SIDEBAR_CYCLE {
+        execute_command(mut app, "sidebar-toggle", 0u64)
+    } else if kind == EV_WAKE {
+        // Worker wake-up; responses arrive as EV_PLUGIN_RESPONSE events.
+    } else if kind == EV_QUIT_REQUEST {
+        app.quit = true
+        app.dirty = true
+    }
+}
+
+fn print_line(text: str) needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out("${text}\n")?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+}
+
+fn parse_args() -> (str, str, bool) needs { std.sys.Env, std.sys.Stdio } {
+    // returns (theme_spec, initial_url, should_exit)
+    let args = std.os.args()
+    let theme = std.sys.Env.var("BLOUSE_THEME") ?? "system"
+    let url = ""
+    let i = 0u64
+    while i < args.len() {
+        let a = args[i].trim()
+        if a == "--help" || a == "-h" {
+            print_line("blouse ${VERSION} - modal web browser (Blood + GTK4/Adwaita + WebKitGTK)")
+            print_line("")
+            print_line("usage: blouse [--theme <system|name|file.yaml>] [url]")
+            print_line("")
+            print_line("normal mode: j/k/h/l scroll, gg/G top/bottom, f hints, o open, O new tab,")
+            print_line(": command, / find, H/L back/forward, r reload, t new tab, d close tab,")
+            print_line("gt/gT tabs, i insert, y yank URL, p/P open clipboard, Ctrl-q quit.")
+            print_line("F9 / :sidebar-toggle cycles tabs: labels -> icons only -> hidden.")
+            print_line(":colorscheme <system|name|path.yaml> switches Adwaita system or Base16")
+            return (theme, url, true)
+        } else if a == "--version" || a == "-v" {
+            print_line("blouse ${VERSION}")
+            return (theme, url, true)
+        } else if a == "--theme" {
+            if i + 1u64 < args.len() {
+                theme = args[i + 1u64].clone()
+                i += 1u64
+            }
+        } else if a.starts_with("--theme=") {
+            theme = a[8..a.len()].trim().clone()
+        } else if a.starts_with("-") {
+            // Unknown option: ignore for now.
+        } else if url.len() == 0 {
+            url = a.clone()
+        }
+        i += 1u64
+    }
+    (theme.trim().clone(), url, false)
+}
+
+pub fn main() -> u8 {
+    provide { Shim, Workers, std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        run()
+    }
+}
+
+fn combine_notes(a: str, b: str) -> str {
+    if a.len() == 0 { return b.clone() }
+    if b.len() == 0 { return a.clone() }
+    "${a}; ${b}"
+}
+
+fn run() -> u8 needs { Shim, Workers, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let (theme_spec, initial_url, should_exit) = parse_args()
+    if should_exit { return 0 }
+
+    let started = Shim.app_start(std.bytes.of_str("dev.blouse.Blouse"), 1200, 800)
+    if started == 0 { return 1 }
+
+    let page_script = load_page_script()
+    let themes = theme_builtin()
+    let errors: Vec<str> = []
+    let dirs = theme_env_paths("BLOUSE_THEME_PATH")
+    theme_load_dirs(mut themes, dirs, mut errors)
+    let discovery = plugins_discover()
+    let app = app_new(move themes, move page_script, history_load())
+    app.plugin_worker_count = discovery.specs.len()
+    let startup_note = combine_notes(error_note(errors), error_note(discovery.notes))
+    let startup_url = initial_url.clone()
+    let startup_theme = theme_spec.clone()
+    let ev = RawEvent { kind: 0, mods: 0, keyval: 0, unicode: 0, a: 0, b: 0, c: 0 }
+    let startup_done = false
+
+    scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for i in 0..discovery.specs.len() {
+            let init = plugin_encode_init(discovery.specs[i].entry, discovery.specs[i].source)
+            let _ = Shim.worker_send(i.to_i32(), std.bytes.of_str(init))
+            let id = i
+            tasks.push_linear(fork { plugin_worker(id) })
+        }
+
+        loop {
+            let ok = Shim.next_event(mut ev)
+            if ok == 0 { break }
+
+            if ev.kind == EV_READY && !startup_done {
+                startup_done = true
+                app.system_dark = Shim.system_dark() != 0
+                Shim.set_font(std.bytes.of_str(DEFAULT_FONT))
+                let note = startup_note.clone()
+                let theme_err = apply_startup_theme(mut app, startup_theme)
+                if theme_err.len() > 0 { note = theme_err }
+                let _ = app_new_tab(mut app, startup_url)
+                if note.len() > 0 {
+                    app_set_status(mut app, note, ROW_WARNING)
+                } else {
+                    app_clear_status(mut app)
+                }
+                app.dirty = true
+                ui_render(mut app)
+                Shim.present_window()
+                let id = app_active_id(app)
+                if id != 0 { Shim.view_focus(id) }
+                continue
+            }
+
+            handle_event(mut app, ev)
+            plugin_dispatch_outgoing(mut app)
+            if app.quit {
+                history_save(app.recent)
+                Shim.quit()
+                break
+            }
+            if app.dirty {
+                ui_render(mut app)
+            }
+        }
+
+        for i in 0..app.plugin_worker_count {
+            Shim.worker_close(i.to_i32())
+        }
+        std.Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move tasks, |move t: std.tasks.Task<(), std.tasks.NoError>| {
+            let _ = std.tasks.Task.join<(), std.tasks.NoError>(move t)
+        })
+    }
+    if !startup_done { return 1 }
+    0
+}

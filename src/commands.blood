@@ -1,0 +1,271 @@
+/// Ex-command parsing and execution.
+namespace blouse
+
+fn parse_ascii_u64(text: str) -> Option<u64> {
+    let s = text.trim()
+    if s.len() == 0 || s.len() > 9u64 { return .None }
+    let value = 0u64
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return .None }
+        value = value * 10u64 + (b - '0').to_u64()
+    }
+    .Some(value)
+}
+
+fn command_split(line: str) -> (str, str) {
+    let s = line.trim()
+    let sp = s.find(" ") ?? s.len()
+    if sp >= s.len() {
+        (s.clone(), "")
+    } else {
+        (s[0..sp].trim().clone(), s[sp + 1..s.len()].trim().clone())
+    }
+}
+
+fn command_page_mul(count: u64) -> u64 {
+    if count == 0u64 { 1u64 } else { count }
+}
+
+fn cmd_scroll(mut app: App, js: str) needs { Shim } {
+    let id = app_active_id(app)
+    if id == 0 { return }
+    Shim.view_eval(id, std.bytes.of_str(js))
+}
+
+fn cmd_apply_colorscheme(mut app: App, arg: str) needs { Shim, std.sys.Fs } {
+    let want = arg.trim()
+    if want.len() == 0 {
+        app_set_status(mut app, "usage: colorscheme <system|name|path.yaml>", ROW_ERROR)
+        return
+    }
+    if want.contains("/") || want.ends_with(".yaml") || want.ends_with(".yml") {
+        match theme_load_explicit(mut app.themes, want) {
+            .Ok(slug) => {
+                if app_set_theme(mut app, slug) {
+                    app_set_status(mut app, "Theme: ${app.theme_active}", ROW_STATUS)
+                }
+            },
+            .Err(msg) => app_set_status(mut app, msg, ROW_ERROR),
+        }
+        return
+    }
+    if app_set_theme(mut app, want) {
+        let name = app.theme_active.clone()
+        app_set_status(mut app, "Theme: ${name}", ROW_STATUS)
+    } else {
+        app_set_status(mut app, "Unknown theme: ${want}", ROW_ERROR)
+    }
+}
+
+fn cmd_open_clipboard(mut app: App, new_tab: bool) needs { Shim } {
+    app.clipboard_new_tab = new_tab
+    Shim.clipboard_get()
+    app_set_status(mut app, "Reading clipboard...", ROW_STATUS)
+}
+
+/// Executes a command line (without a leading ':'). `count` is the modal
+/// repeat count, or 0 when none was given.
+pub fn execute_command(mut app: App, line: str, count: u64) needs { Shim, std.sys.Fs } {
+    let (cmd, arg) = command_split(line)
+    if cmd.len() == 0 { return }
+
+    if cmd == "scroll-down" {
+        let n = count * 3u64
+        let steps = if n == 0u64 { 3u64 } else { n }
+        cmd_scroll(mut app, "__blouse && __blouse.scrollSteps(${steps})")
+    } else if cmd == "scroll-up" {
+        let n = count * 3u64
+        let steps = if n == 0u64 { -3i64 } else { -(n.to_i64()) }
+        cmd_scroll(mut app, "__blouse && __blouse.scrollSteps(${steps})")
+    } else if cmd == "scroll-left" {
+        cmd_scroll(mut app, "__blouse && __blouse.scrollHorizontal(-1)")
+    } else if cmd == "scroll-right" {
+        cmd_scroll(mut app, "__blouse && __blouse.scrollHorizontal(1)")
+    } else if cmd == "scroll-top" {
+        cmd_scroll(mut app, "__blouse && __blouse.scrollEdge('top')")
+    } else if cmd == "scroll-bottom" {
+        cmd_scroll(mut app, "__blouse && __blouse.scrollEdge('bottom')")
+    } else if cmd == "scroll-half-down" {
+        let n = command_page_mul(count).to_i64()
+        cmd_scroll(mut app, "__blouse && __blouse.scrollHalf(${n})")
+    } else if cmd == "scroll-half-up" {
+        let n = -(command_page_mul(count).to_i64())
+        cmd_scroll(mut app, "__blouse && __blouse.scrollHalf(${n})")
+    } else if cmd == "scroll-page-down" {
+        let n = command_page_mul(count).to_i64()
+        cmd_scroll(mut app, "__blouse && __blouse.scrollPage(${n})")
+    } else if cmd == "scroll-page-up" {
+        let n = -(command_page_mul(count).to_i64())
+        cmd_scroll(mut app, "__blouse && __blouse.scrollPage(${n})")
+    } else if cmd == "back" {
+        let id = app_active_id(app)
+        if id != 0 { Shim.view_back(id) }
+        app_clear_status(mut app)
+    } else if cmd == "forward" {
+        let id = app_active_id(app)
+        if id != 0 { Shim.view_forward(id) }
+        app_clear_status(mut app)
+    } else if cmd == "reload" {
+        let id = app_active_id(app)
+        if id != 0 { Shim.view_reload(id) }
+        app_clear_status(mut app)
+    } else if cmd == "stop" {
+        let id = app_active_id(app)
+        if id != 0 { Shim.view_stop(id) }
+        if app.active < app.tabs.len() { app.tabs[app.active].loading = false }
+        app_mark_dirty(mut app)
+    } else if cmd == "cancel" {
+        if app.mode == Mode.Insert {
+            app.mode = Mode.Normal
+            app_mark_dirty(mut app)
+        } else {
+            let id = app_active_id(app)
+            if id != 0 && app.active < app.tabs.len() && app.tabs[app.active].loading {
+                Shim.view_stop(id)
+                app.tabs[app.active].loading = false
+            }
+            app_clear_status(mut app)
+            app_mark_dirty(mut app)
+        }
+    } else if cmd == "insert" {
+        if app_active_id(app) != 0 {
+            app.mode = Mode.Insert
+            app.dirty = true
+        }
+    } else if cmd == "prompt-command" {
+        prompt_open(mut app, PromptKind.Command, "")
+    } else if cmd == "prompt-open" {
+        prompt_open(mut app, PromptKind.Open, "")
+    } else if cmd == "prompt-open-new-tab" {
+        prompt_open(mut app, PromptKind.OpenNewTab, "")
+    } else if cmd == "prompt-edit-url" {
+        prompt_open(mut app, PromptKind.EditUrl, app_active_url(app))
+    } else if cmd == "prompt-find" {
+        prompt_open(mut app, PromptKind.Find, "")
+    } else if cmd == "hint" {
+        app_start_hint(mut app, false)
+    } else if cmd == "hint-new-tab" {
+        app_start_hint(mut app, true)
+    } else if cmd == "tab-new" {
+        if arg.len() > 0 {
+            let _ = app_new_tab(mut app, arg)
+        } else {
+            let _ = app_new_tab(mut app, "")
+        }
+    } else if cmd == "tab-close" {
+        app_close_tab(mut app, app.active)
+    } else if cmd == "tab-next" {
+        let n = app.tabs.len()
+        if n > 1u64 { app_select_tab(mut app, (app.active + 1u64) % n) }
+    } else if cmd == "tab-prev" {
+        let n = app.tabs.len()
+        if n > 1u64 {
+            let idx = if app.active == 0u64 { n - 1u64 } else { app.active - 1u64 }
+            app_select_tab(mut app, idx)
+        }
+    } else if cmd == "tab-first" {
+        app_select_tab(mut app, 0u64)
+    } else if cmd == "tab-last" {
+        if app.tabs.len() > 0 { app_select_tab(mut app, app.tabs.len() - 1u64) }
+    } else if cmd == "tab-select" {
+        let n = parse_ascii_u64(arg) ?? 0u64
+        if n >= 1u64 && n <= app.tabs.len() {
+            app_select_tab(mut app, n - 1u64)
+        } else {
+            app_set_status(mut app, "No such tab: ${arg}", ROW_ERROR)
+        }
+    } else if cmd == "open" {
+        if arg.len() > 0 {
+            app_open_url(mut app, arg, false)
+        } else {
+            prompt_open(mut app, PromptKind.Open, "")
+        }
+    } else if cmd == "find" {
+        if arg.len() > 0 {
+            app.find_text = arg.clone()
+            let id = app_active_id(app)
+            if id != 0 {
+                Shim.view_find(id, std.bytes.of_str(arg), 1, 0)
+                app.status = ""
+                app.status_style = ROW_STATUS
+            }
+            app_mark_dirty(mut app)
+        } else {
+            prompt_open(mut app, PromptKind.Find, "")
+        }
+    } else if cmd == "find-next" || cmd == "find-prev" {
+        if app.find_text.len() == 0 {
+            app_set_status(mut app, "No previous search", ROW_ERROR)
+        } else {
+            let id = app_active_id(app)
+            if id != 0 {
+                let forward = if cmd == "find-next" { 1i32 } else { 0i32 }
+                Shim.view_find(id, std.bytes.of_str(app.find_text), forward, 1)
+                app_clear_status(mut app)
+            }
+        }
+    } else if cmd == "yank-url" {
+        let url = app_active_url(app)
+        if url.len() > 0 {
+            Shim.clipboard_set(std.bytes.of_str(url))
+            app_set_status(mut app, "URL copied to clipboard", ROW_STATUS)
+        }
+    } else if cmd == "open-clipboard" {
+        cmd_open_clipboard(mut app, false)
+    } else if cmd == "open-clipboard-new-tab" {
+        cmd_open_clipboard(mut app, true)
+    } else if cmd == "zoom-in" {
+        let id = app_active_id(app)
+        if id != 0 { Shim.view_zoom(id, 1.1) }
+    } else if cmd == "zoom-out" {
+        let id = app_active_id(app)
+        if id != 0 { Shim.view_zoom(id, 0.9090909090909091) }
+    } else if cmd == "sidebar-toggle" {
+        // Cycle expanded (1) -> icons-only compact (2) -> hidden (0) -> expanded.
+        let cur = Shim.sidebar_get()
+        let next = if cur == 1 { 2i32 } else if cur == 2 { 0i32 } else { 1i32 }
+        Shim.sidebar_set(next)
+    } else if cmd == "sidebar-mode" {
+        let mode = arg.trim()
+        if mode == "expanded" {
+            Shim.sidebar_set(1)
+        } else if mode == "compact" || mode == "icons" {
+            Shim.sidebar_set(2)
+        } else if mode == "hidden" {
+            Shim.sidebar_set(0)
+        } else if mode == "cycle" {
+            let cur = Shim.sidebar_get()
+            Shim.sidebar_set(if cur == 1 { 2i32 } else if cur == 2 { 0i32 } else { 1i32 })
+        } else {
+            app_set_status(mut app, "usage: sidebar-mode <expanded|compact|hidden>", ROW_ERROR)
+        }
+    } else if cmd == "fullscreen-toggle" {
+        app.fullscreen = !app.fullscreen
+        Shim.set_fullscreen(if app.fullscreen { 1i32 } else { 0i32 })
+    } else if cmd == "colorscheme" {
+        cmd_apply_colorscheme(mut app, arg)
+    } else if cmd == "quit" {
+        app.quit = true
+        app.dirty = true
+    } else {
+        let matched = false
+        for i in 0..app.plugin_commands.len() {
+            if app.plugin_commands[i].name == cmd {
+                let req = PluginRequest {
+                    worker: app.plugin_commands[i].worker,
+                    kind: PLUGIN_REQ_COMMAND,
+                    handler: app.plugin_commands[i].handler.clone(),
+                    args: arg.clone(),
+                    event: "",
+                    count: count.to_i64(),
+                }
+                app.outgoing_plugin.push(req)
+                app_set_status(mut app, "Plugin: ${cmd}", ROW_STATUS)
+                matched = true
+                break
+            }
+        }
+        if !matched { app_set_status(mut app, "Unknown command: ${cmd}", ROW_ERROR) }
+    }
+}

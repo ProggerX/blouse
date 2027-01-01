@@ -1,0 +1,54 @@
+/// Tests for key normalization and the default keymap.
+namespace blouse
+
+fn test_ev(keyval: u32, unicode: u32, mods: i32) -> RawEvent {
+    RawEvent { kind: EV_KEY, mods, keyval, unicode, a: 0, b: 0, c: 0 }
+}
+
+test "printable normal tokens preserve case" {
+    assert key_normal_token(test_ev(106u32, 106u32, 0)) == "j"
+    assert key_normal_token(test_ev(71u32, 71u32, MOD_SHIFT)) == "G"
+    assert key_normal_token(test_ev(58u32, 58u32, MOD_SHIFT)) == ":"
+}
+
+test "special keys use angle-bracket names" {
+    assert key_normal_token(test_ev(0xff1bu32, 0, 0)) == "<Escape>"
+    assert key_normal_token(test_ev(0xff0du32, 0, 0)) == "<Return>"
+    assert key_normal_token(test_ev(0xff09u32, 0, 0)) == "<Tab>"
+    assert key_normal_token(test_ev(0xfe20u32, 0, MOD_SHIFT)) == "<Shift-Tab>"
+    assert key_normal_token(test_ev(32u32, 32u32, 0)) == "<Space>"
+    assert key_normal_token(test_ev(32u32, 32u32, MOD_SHIFT)) == "<Shift-Space>"
+    assert key_normal_token(test_ev(0xffc8u32, 0, 0)) == "<F11>"
+}
+
+test "modifier combinations normalize to Ctrl/Alt/Super tokens" {
+    assert key_normal_token(test_ev(100u32, 0, MOD_CTRL)) == "<Ctrl-d>"
+    assert key_normal_token(test_ev(49u32, 49u32, MOD_ALT)) == "<Alt-1>"
+    assert key_normal_token(test_ev(0xff09u32, 0, MOD_CTRL)) == "<Ctrl-Tab>"
+    assert key_normal_token(test_ev(0xfe20u32, 0, MOD_CTRL | MOD_SHIFT)) == "<Ctrl-Shift-Tab>"
+    assert key_normal_token(test_ev(0xff55u32, 0, MOD_CTRL)) == "<Ctrl-PageUp>"
+}
+
+test "prompt tokens keep printable text and name edited keys" {
+    assert key_prompt_token(test_ev(97u32, 97u32, 0)) == "a"
+    assert key_prompt_token(test_ev(0xff08u32, 0, 0)) == "<BackSpace>"
+    assert key_prompt_token(test_ev(0xff0du32, 0, 0)) == "<Return>"
+    assert key_prompt_token(test_ev(0xff09u32, 0, 0)) == "<Tab>"
+    assert key_prompt_token(test_ev(0xfe20u32, 0, MOD_SHIFT)) == "<Shift-Tab>"
+    assert key_prompt_token(test_ev(117u32, 0, MOD_CTRL)) == "<Ctrl-u>"
+}
+
+test "default keymap resolves sequences, prefixes and counts targets" {
+    let b = default_keymap()
+    assert keymap_lookup(b, "gg") is .Some("scroll-top")
+    assert keymap_lookup(b, "g") is .None
+    assert keymap_has_prefix(b, "g")
+    assert !keymap_has_prefix(b, "gg")
+    assert keymap_lookup(b, "<Ctrl-d>") is .Some("scroll-half-down")
+    assert keymap_lookup(b, "<Ctrl-w>") is .Some("tab-close")
+    assert keymap_lookup(b, "<Alt-9>") is .Some("tab-select 9")
+    assert keymap_lookup(b, "f") is .Some("hint")
+    assert keymap_lookup(b, "F") is .Some("hint-new-tab")
+    assert keymap_lookup(b, ":") is .Some("prompt-command")
+    assert keymap_lookup(b, "<Ctrl-q>") is .Some("quit")
+}

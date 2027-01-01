@@ -1,0 +1,5 @@
+name = "hello"
+version = "0.1.0"
+api = 1
+entry = "init.lua"
+description = "Example Blouse Lua plugin: registers a command, keymap, and load event"

@@ -1,0 +1,16 @@
+Package {
+    name: "blouse"
+    version: "0.1.0"
+    src: "src"
+    entry: "blouse.main"
+    deps: [
+        Dep { name: "lua", caps: [] }
+    ]
+    ffi: Ffi {
+        symbols: ["blouse_*"]
+        common: Link {
+            c_sources: ["native/blouse_gtk.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra"]
+        }
+    }
+}

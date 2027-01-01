@@ -1,0 +1,134 @@
+/// Tests for Base16 YAML parsing and theme lookup.
+namespace blouse
+
+const LEGACY_SCHEME: str = """
+# legacy base16 builder format
+scheme: "Test Legacy" # trailing comment
+author: 'A. Author'
+base00: "101010"
+base01: "202020"
+base02: "303030"
+base03: "404040"
+base04: "505050"
+base05: "e0e0e0"
+base06: "f0f0f0"
+base07: "ffffff"
+base08: "ff0000"
+base09: "ff8800"
+base0A: "ffee00"
+base0B: "00ff00"
+base0C: "00ffff"
+base0D: "0000ff"
+base0E: "ff00ff"
+base0F: "#aa5500"
+"""
+
+const TINTED_SCHEME: str = """
+system: "base16"
+name: "Tinted Test"
+slug: "tinted-test"
+author: "Someone"
+variant: "light"
+palette:
+  base00: "#FAFAFA"
+  base01: "#F0F0F0"
+  base02: "#E0E0E0"
+  base03: "#B0B0B0"
+  base04: "#707070"
+  base05: "#202020"
+  base06: "#181818"
+  base07: "#101010"
+  base08: "#C01020"
+  base09: "#C04010"
+  base0A: "#A08000"
+  base0B: "#208020"
+  base0C: "#108080"
+  base0D: "#2040C0"
+  base0E: "#8020A0"
+  base0F: "#604020"
+"""
+
+fn test_scheme(text: str) -> Theme {
+    match theme_parse(text) {
+        .Ok(t) => t,
+        .Err(_) => {
+            assert false
+            Theme {
+                name: "", slug: "", author: "", variant: ThemeVariant.Light,
+                palette: [0u32; 16],
+            }
+        },
+    }
+}
+
+test "parses legacy builder dialect" {
+    let t = test_scheme(LEGACY_SCHEME)
+    assert t.name == "Test Legacy"
+    assert t.slug == "test-legacy"
+    assert t.author == "A. Author"
+    assert t.variant == ThemeVariant.Dark
+    assert t.palette[0x0] == 0x101010
+    assert t.palette[0x5] == 0xE0E0E0
+    assert t.palette[0xA] == 0xFFEE00
+    assert t.palette[0xF] == 0xAA5500
+}
+
+test "parses tinted theming dialect" {
+    let t = test_scheme(TINTED_SCHEME)
+    assert t.name == "Tinted Test"
+    assert t.slug == "tinted-test"
+    assert t.variant == ThemeVariant.Light
+    assert t.palette[0x0] == 0xFAFAFA
+    assert t.palette[0xD] == 0x2040C0
+}
+
+test "rejects missing and malformed slots" {
+    let missing = "scheme: \"Bad\"\nbase00: \"000000\"\n"
+    assert theme_parse(missing).is_err()
+    let badhex = TINTED_SCHEME.replace("#FAFAFA", "#GGGGGG")
+    assert theme_parse(badhex).is_err()
+    let short = TINTED_SCHEME.replace("#202020", "#20202")
+    assert theme_parse(short).is_err()
+    let base24 = TINTED_SCHEME.replace("system: \"base16\"", "system: \"base24\"")
+    assert theme_parse(base24).is_err()
+}
+
+test "infers variant1 from background when variant is absent" {
+    let no_variant = TINTED_SCHEME.replace("variant: \"light\"\n", "")
+    let t = test_scheme(no_variant)
+    assert t.variant == ThemeVariant.Light
+    let dark_src = LEGACY_SCHEME
+    let d = test_scheme(dark_src)
+    assert d.variant == ThemeVariant.Dark
+}
+
+test "parses hex with and without hash" {
+    assert theme_parse_hex("#aBc123") == .Some(0xABC123u32)
+    assert theme_parse_hex("000000") == .Some(0u32)
+    assert theme_parse_hex("#12345") == .None
+    assert theme_parse_hex("#1234567") == .None
+    assert theme_parse_hex("zzzzzz") == .None
+}
+
+test "builtin themes include both default Base16 schemes" {
+    let themes = theme_builtin()
+    assert themes.len() == 2u64
+    let light = theme_find_index(themes, "arroz-con-dulce")
+    assert light is .Some(0u64)
+    let dark = theme_find_index(themes, "GRUVBOX-MATERIAL-DARK-MEDIUM")
+    assert dark is .Some(1u64)
+    assert theme_find_index(themes, "does-not-exist") is .None
+}
+
+test "upsert replaces same slug and keeps insertion order" {
+    let themes = theme_builtin()
+    let extra = test_scheme(TINTED_SCHEME)
+    theme_upsert(mut themes, extra)
+    assert themes.len() == 3u64
+    let replacement = test_scheme(TINTED_SCHEME.replace("Tinted Test", "Tinted Test v2"))
+    theme_upsert(mut themes, replacement)
+    assert themes.len() == 3u64
+    let idx = theme_find_index(themes, "tinted-test")
+    assert idx is .Some(2u64)
+    if idx is .Some(i) { assert themes[i].name == "Tinted Test v2" }
+}

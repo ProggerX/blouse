@@ -1,0 +1,407 @@
+/// Core browser state and actions. No GTK/WebKit types cross this boundary.
+namespace blouse
+
+@derive(Copy, Eq)
+pub enum Mode { Normal, Insert, Hint, Passthrough }
+
+@derive(Copy, Eq)
+pub enum PromptKind { None, Command, Open, OpenNewTab, EditUrl, Find }
+
+pub struct PluginCommandInfo {
+    worker: u64,
+    name: str,
+    handler: str,
+    description: str,
+}
+
+pub struct PluginRequest {
+    worker: u64,
+    kind: i32,
+    handler: str,
+    args: str,
+    event: str,
+    count: i64,
+}
+
+pub struct TabState {
+    id: i32,
+    title: str,
+    url: str,
+    loading: bool,
+    progress: i32,
+}
+
+pub struct App {
+    tabs: Vec<TabState>,
+    active: u64,
+    mode: Mode,
+    prompt: PromptKind,
+    input: str,
+    completions: Vec<str>,
+    comp_index: u64,
+    pending: str,
+    count: u64,
+    has_count: bool,
+    status: str,
+    status_style: u8,
+    recent: Vec<str>,
+    themes: Vec<Theme>,
+    theme_active: str,
+    system_dark: bool,
+    fullscreen: bool,
+    font_family: str,
+    font_pt: u64,
+    page_script: str,
+    find_text: str,
+    quit: bool,
+    dirty: bool,
+    clipboard_new_tab: bool,
+    startup_note: str,
+    plugin_commands: Vec<PluginCommandInfo>,
+    extra_bindings: Vec<KeyBinding>,
+    outgoing_plugin: Vec<PluginRequest>,
+    plugin_worker_count: u64,
+}
+
+pub fn app_new(move themes: Vec<Theme>, move page_script: str, move recent: Vec<str>) -> App {
+    App {
+        tabs: [],
+        active: 0u64,
+        mode: Mode.Normal,
+        prompt: PromptKind.None,
+        input: "",
+        completions: [],
+        comp_index: 0u64,
+        pending: "",
+        count: 0u64,
+        has_count: false,
+        status: "",
+        status_style: ROW_STATUS,
+        recent,
+        themes,
+        theme_active: "system",
+        system_dark: false,
+        fullscreen: false,
+        font_family: "monospace",
+        font_pt: 11u64,
+        page_script,
+        find_text: "",
+        quit: false,
+        dirty: true,
+        clipboard_new_tab: false,
+        startup_note: "",
+        plugin_commands: [],
+        extra_bindings: [],
+        outgoing_plugin: [],
+        plugin_worker_count: 0u64,
+    }
+}
+
+pub fn app_mark_dirty(mut app: App) {
+    app.dirty = true
+}
+
+pub fn app_set_status(mut app: App, text: str, style: u8) {
+    app.status = text.clone()
+    app.status_style = style
+    app.dirty = true
+}
+
+pub fn app_clear_status(mut app: App) {
+    if app.status.len() > 0 || app.status_style != ROW_STATUS {
+        app.status = ""
+        app.status_style = ROW_STATUS
+        app.dirty = true
+    }
+}
+
+pub fn app_active_id(app: App) -> i32 {
+    if app.active < app.tabs.len() { app.tabs[app.active].id } else { 0i32 }
+}
+
+pub fn app_active_title(app: App) -> str {
+    if app.active < app.tabs.len() { app.tabs[app.active].title.clone() } else { "Blouse" }
+}
+
+pub fn app_active_url(app: App) -> str {
+    if app.active < app.tabs.len() { app.tabs[app.active].url.clone() } else { "" }
+}
+
+/// Default keymap followed by plugin-registered normal-mode bindings.
+pub fn app_keymap(app: App) -> Vec<KeyBinding> {
+    let bindings = default_keymap()
+    for i in 0..app.extra_bindings.len() {
+        bindings.push(KeyBinding {
+            seq: app.extra_bindings[i].seq.clone(),
+            command: app.extra_bindings[i].command.clone(),
+        })
+    }
+    bindings
+}
+
+pub fn app_find_tab_index(app: App, id: i32) -> Option<u64> {
+    for i in 0..app.tabs.len() {
+        if app.tabs[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn app_input_mode(app: App) -> i32 {
+    if app.prompt != PromptKind.None { return MODE_COMMAND }
+    if app.mode == Mode.Insert { return MODE_INSERT }
+    if app.mode == Mode.Hint { return MODE_HINT }
+    if app.mode == Mode.Passthrough { return MODE_PASSTHROUGH }
+    MODE_NORMAL
+}
+
+pub fn app_sync_mode(app: App) needs { Shim } {
+    Shim.set_mode(app_input_mode(app))
+}
+
+pub fn app_mode_label(app: App) -> str {
+    if app.prompt == PromptKind.Command { return "[CMD]" }
+    if app.prompt == PromptKind.Find { return "[FIND]" }
+    if app.prompt != PromptKind.None { return "[OPEN]" }
+    if app.mode == Mode.Insert { return "[I]" }
+    if app.mode == Mode.Hint { return "[H]" }
+    "[N]"
+}
+
+/// Collapses whitespace/newlines so titles can be sent as newline-separated rows.
+pub fn tab_sanitize_title(raw: str) -> str {
+    let out = ""
+    let prev_space = false
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        let is_ws = b == '\n' || b == '\r' || b == '\t'
+        if is_ws {
+            if !prev_space && out.len() > 0 {
+                out.push(" ")
+                prev_space = true
+            }
+        } else {
+            out.push(raw[i..i + 1])
+            prev_space = false
+        }
+    }
+    let t = out.trim()
+    if t.len() == 0 { "New Tab" } else { t.clone() }
+}
+
+pub fn app_add_recent(mut app: App, url: str) {
+    if url_is_internal(url) { return }
+    let next: Vec<str> = []
+    next.push(url.clone())
+    for i in 0..app.recent.len() {
+        if next.len() >= 200u64 { break }
+        if app.recent[i] != url { next.push(app.recent[i].clone()) }
+    }
+    app.recent = move next
+}
+
+/// Picks the lowest unused view id in 1..31, or 0 when full.
+fn app_alloc_tab_id(app: App) -> i32 {
+    for cand in 1..MAX_VIEWS {
+        let used = false
+        for j in 0..app.tabs.len() {
+            if app.tabs[j].id == cand { used = true }
+        }
+        if !used { return cand }
+    }
+    0i32
+}
+
+/// Creates a new foreground tab and loads `raw_url` (empty means about:blank).
+pub fn app_new_tab(mut app: App, raw_url: str) -> i32 needs { Shim } {
+    if app.mode == Mode.Hint { app_end_hint(mut app) }
+    let id = app_alloc_tab_id(app)
+    if id == 0 {
+        app_set_status(mut app, "Too many tabs (limit 31)", ROW_ERROR)
+        return 0
+    }
+    let ok = Shim.view_new(id, std.bytes.of_str(app.page_script))
+    if ok == 0 {
+        app_set_status(mut app, "Could not create a web view", ROW_ERROR)
+        return 0
+    }
+    let target = if raw_url.trim().len() == 0 { "about:blank" } else { url_normalize(raw_url) }
+    if target.len() == 0 { return 0 }
+    app.tabs.push(TabState {
+        id, title: "New Tab", url: target.clone(), loading: true, progress: 0i32,
+    })
+    app.active = app.tabs.len() - 1u64
+    Shim.view_show(id)
+    Shim.view_load(id, std.bytes.of_str(target))
+    Shim.view_focus(id)
+    app.status = ""
+    app.status_style = ROW_STATUS
+    app.dirty = true
+    id
+}
+
+pub fn app_open_url(mut app: App, raw: str, new_tab: bool) needs { Shim } {
+    let url = url_normalize(raw)
+    if url.len() == 0 { return }
+    if new_tab || app.tabs.len() == 0 {
+        let _ = app_new_tab(mut app, url)
+        return
+    }
+    let idx = app.active
+    let id = app.tabs[idx].id
+    app.tabs[idx].url = url.clone()
+    app.tabs[idx].loading = true
+    app.tabs[idx].progress = 0i32
+    Shim.view_load(id, std.bytes.of_str(url))
+    app.status = ""
+    app.status_style = ROW_STATUS
+    app.dirty = true
+}
+
+pub fn app_select_tab(mut app: App, index: u64) needs { Shim } {
+    if index >= app.tabs.len() || index == app.active { return }
+    if app.mode == Mode.Hint { app_end_hint(mut app) }
+    app.active = index
+    let id = app.tabs[index].id
+    Shim.view_show(id)
+    Shim.view_focus(id)
+    app.dirty = true
+}
+
+pub fn app_close_tab(mut app: App, index: u64) needs { Shim } {
+    if index >= app.tabs.len() { return }
+    if app.mode == Mode.Hint { app_end_hint(mut app) }
+    let id = app.tabs[index].id
+    Shim.view_close(id)
+    let _ = app.tabs.try_remove(index)
+    if app.tabs.len() == 0 {
+        app.quit = true
+        app.dirty = true
+        return
+    }
+    if app.active > index { app.active -= 1u64 }
+    if app.active >= app.tabs.len() { app.active = app.tabs.len() - 1u64 }
+    let new_id = app.tabs[app.active].id
+    Shim.view_show(new_id)
+    Shim.view_focus(new_id)
+    app_apply_page_colors(mut app)
+    app.dirty = true
+}
+
+// ---------------- themes and page colors ----------------
+
+fn color_hex(color: u32) -> str {
+    let out = "#"
+    let digits = "0123456789abcdef"
+    for shift in [20u32, 16u32, 12u32, 8u32, 4u32, 0u32] {
+        let idx = ((color >> shift) & 0x0Fu32).to_u64()
+        out.push(digits[idx..idx + 1u64])
+    }
+    out
+}
+
+/// Builds the JS setColors call from the currently resolved UI palette.
+fn app_page_colors_js(app: App) -> str needs { Shim } {
+    let colors: [u32; 12] = [0u32; 12]
+    let _ = Shim.read_colors(mut colors)
+    let accent_bg = color_hex(colors[2])
+    let accent_fg = color_hex(colors[3])
+    let error_bg = color_hex(colors[4])
+    let error_fg = color_hex(colors[5])
+    let warn_bg = color_hex(colors[6])
+    let warn_fg = color_hex(colors[7])
+    let ok_bg = color_hex(colors[8])
+    let ok_fg = color_hex(colors[9])
+    let px = (app.font_pt * 4u64 + 2u64) / 3u64
+    let family = app.font_family.clone()
+    let out = "window.__blouse && window.__blouse.setColors({hints:["
+    out.push("{bg:\"${accent_bg}\",fg:\"${accent_fg}\"},")
+    out.push("{bg:\"${error_bg}\",fg:\"${error_fg}\"},")
+    out.push("{bg:\"${warn_bg}\",fg:\"${warn_fg}\"},")
+    out.push("{bg:\"${ok_bg}\",fg:\"${ok_fg}\"}],")
+    out.push("fontFamily:\"${family}\",fontSize:\"${px}px\"})")
+    out
+}
+
+pub fn app_apply_page_colors(mut app: App) needs { Shim } {
+    let js = app_page_colors_js(app)
+    for i in 0..app.tabs.len() {
+        Shim.view_eval(app.tabs[i].id, std.bytes.of_str(js))
+    }
+}
+
+fn theme_palette_vec(theme: Theme) -> Vec<u32> {
+    let colors: Vec<u32> = []
+    for i in 0..16u64 { colors.push(theme.palette[i]) }
+    colors
+}
+
+/// Selects the Adwaita system theme or a loaded Base16 theme by slug/name.
+/// Returns false when the name is unknown (state unchanged).
+pub fn app_set_theme(mut app: App, name: str) -> bool needs { Shim } {
+    let want = name.trim()
+    if std.text.eq_ignore_ascii_case(want, "system") || std.text.eq_ignore_ascii_case(want, "adwaita") {
+        Shim.clear_palette()
+        app.theme_active = "system"
+        app_apply_page_colors(mut app)
+        app.dirty = true
+        true
+    } else if theme_find_index(app.themes, want) is .Some(idx) {
+        let palette = theme_palette_vec(app.themes[idx])
+        Shim.set_palette(palette)
+        app.theme_active = app.themes[idx].slug.clone()
+        app_apply_page_colors(mut app)
+        app.dirty = true
+        true
+    } else {
+        false
+    }
+}
+
+// ---------------- hints ----------------
+
+pub fn app_start_hint(mut app: App, new_tab: bool) needs { Shim } {
+    let id = app_active_id(app)
+    if id == 0 { return }
+    if app.mode == Mode.Hint { app_end_hint(mut app) }
+    if app.prompt != PromptKind.None { return }
+    app.mode = Mode.Hint
+    app.dirty = true
+    Shim.view_focus(id)
+    let js = if new_tab {
+        "window.__blouse && window.__blouse.hintsStart(true)"
+    } else {
+        "window.__blouse && window.__blouse.hintsStart(false)"
+    }
+    Shim.view_eval(id, std.bytes.of_str(js))
+}
+
+pub fn app_end_hint(mut app: App) needs { Shim } {
+    if app.mode != Mode.Hint { return }
+    for i in 0..app.tabs.len() {
+        Shim.view_eval(app.tabs[i].id, std.bytes.of_str("window.__blouse && window.__blouse.hintsCancel()"))
+    }
+    app.mode = Mode.Normal
+    app.dirty = true
+}
+
+// ---------------- history persistence helpers ----------------
+
+pub fn history_parse(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let u = line.trim()
+        if u.len() > 0 && !url_is_internal(u) && out.len() < 200u64 {
+            out.push(u.clone())
+        }
+    }
+    out
+}
+
+pub fn history_serialize(recent: Vec<str>) -> str {
+    let out = ""
+    for i in 0..recent.len() {
+        out.push(recent[i])
+        out.push("\n")
+    }
+    out
+}

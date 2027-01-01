@@ -1,0 +1,592 @@
+/// Lua plugin discovery, sandboxed worker VMs, and message protocol.
+///
+/// Each plugin runs on its own worker thread with its own `lua.Vm`. The UI
+/// thread and workers exchange line-oriented text messages through the shim's
+/// bounded thread-safe queues; workers never touch GTK or app state directly.
+namespace blouse
+
+pub const PLUGIN_REQ_INIT: i32 = 0
+pub const PLUGIN_REQ_COMMAND: i32 = 1
+pub const PLUGIN_REQ_EVENT: i32 = 2
+
+const PLUGIN_RESP_COMMAND: i32 = 1
+pub const PLUGIN_RESP_KEYMAP: i32 = 2
+const PLUGIN_RESP_STATUS: i32 = 3
+const PLUGIN_RESP_OPEN: i32 = 4
+const PLUGIN_RESP_ERROR: i32 = 5
+
+pub struct PluginSpec {
+    dir: str,
+    name: str,
+    entry: str,
+    source: str,
+}
+
+pub struct PluginDiscovery {
+    specs: Vec<PluginSpec>,
+    notes: Vec<str>,
+}
+
+const LUA_PRELUDE: str = """
+local TAB = string.char(9)
+local NL = string.char(10)
+blouse = { commands = {}, keymaps = {}, events = {}, effects = {} }
+local function clean(v)
+  local s = tostring(v)
+  s = string.gsub(s, "%c", " ")
+  return s
+end
+function blouse.command(name, handler, description)
+  table.insert(blouse.commands, { name = clean(name), handler = clean(handler), desc = clean(description or "") })
+end
+function blouse.keymap(mode, sequence, command)
+  table.insert(blouse.keymaps, { mode = clean(mode), seq = clean(sequence), command = clean(command) })
+end
+function blouse.on(event, handler)
+  table.insert(blouse.events, { event = clean(event), handler = clean(handler) })
+end
+function blouse.status(text, style)
+  table.insert(blouse.effects, { kind = "status", a = clean(text), b = clean(style or "status") })
+end
+function blouse.open(url)
+  table.insert(blouse.effects, { kind = "open", a = clean(url), b = "0" })
+end
+function blouse.tab_open(url)
+  table.insert(blouse.effects, { kind = "open", a = clean(url), b = "1" })
+end
+function blouse.error(text)
+  table.insert(blouse.effects, { kind = "error", a = clean(text), b = "" })
+end
+function __blouse_pull_commands()
+  local out = {}
+  for i = 1, #blouse.commands do
+    local c = blouse.commands[i]
+    out[#out + 1] = c.name .. TAB .. c.handler .. TAB .. c.desc
+  end
+  blouse.commands = {}
+  return table.concat(out, NL)
+end
+function __blouse_pull_keymaps()
+  local out = {}
+  for i = 1, #blouse.keymaps do
+    local k = blouse.keymaps[i]
+    out[#out + 1] = k.mode .. TAB .. k.seq .. TAB .. k.command
+  end
+  blouse.keymaps = {}
+  return table.concat(out, NL)
+end
+function __blouse_pull_events()
+  local out = {}
+  for i = 1, #blouse.events do
+    local e = blouse.events[i]
+    out[#out + 1] = e.event .. TAB .. e.handler
+  end
+  blouse.events = {}
+  return table.concat(out, NL)
+end
+function __blouse_pull_effects()
+  local out = {}
+  for i = 1, #blouse.effects do
+    local e = blouse.effects[i]
+    out[#out + 1] = e.kind .. TAB .. e.a .. TAB .. e.b
+  end
+  blouse.effects = {}
+  return table.concat(out, NL)
+end
+"""
+
+// ---------------- manifest and discovery ----------------
+
+fn plugin_strip_comment(line: str) -> str {
+    let in_double = false
+    let in_single = false
+    let cut = line.len()
+    for i in 0..line.len() {
+        let b = line.byte(i)
+        if b == '"' && !in_single { in_double = !in_double }
+        else if b == '\'' && !in_double { in_single = !in_single }
+        else if b == '#' && !in_double && !in_single {
+            cut = i
+            break
+        }
+    }
+    line[0..cut].trim()
+}
+
+fn plugin_unquote(raw: str) -> str {
+    let v = raw.trim()
+    if v.len() >= 2 {
+        let f = v.byte(0)
+        let l = v.byte(v.len() - 1u64)
+        if (f == '"' && l == '"') || (f == '\'' && l == '\'') {
+            return v[1..v.len() - 1u64].clone()
+        }
+    }
+    v.clone()
+}
+
+fn plugin_valid_name(name: str) -> bool {
+    if name.len() == 0 || name.len() > 64u64 { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
+                 (b >= '0' && b <= '9') || b == '_' || b == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+fn plugin_valid_entry(entry: str) -> bool {
+    if entry.len() == 0 || entry.len() > 128u64 { return false }
+    if entry.contains("/") || entry.contains("\\") || entry.contains("..") { return false }
+    entry.ends_with(".lua")
+}
+
+fn plugin_read_optional(path: str) -> Option<str> needs { std.sys.Fs } {
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    .Some(text)
+}
+
+/// Parses plugin.toml minimally: `name`, `version`, `entry`, `api` string/int
+/// fields and ignores comments and permission arrays (the sandbox has no host
+/// capabilities to grant yet).
+fn plugin_manifest_fields(text: str) -> (str, str, str) {
+    // name, version, entry
+    let name = ""
+    let version = "0.0.0"
+    let entry = "init.lua"
+    for raw_line in text.lines() {
+        let line = plugin_strip_comment(raw_line)
+        if line.len() == 0 { continue }
+        let eq = line.find("=") ?? line.len()
+        if eq >= line.len() { continue }
+        let key = line[0..eq].trim()
+        let val = plugin_unquote(line[eq + 1u64..line.len()])
+        if key == "name" { name = val }
+        else if key == "version" { version = val }
+        else if key == "entry" { entry = val }
+    }
+    (name, version, entry)
+}
+
+fn plugin_add_dir(mut specs: Vec<PluginSpec>, mut notes: Vec<str>, dir: str) needs { std.sys.Fs } {
+    let manifest_path = std.path.join(dir, "plugin.toml")
+    let .Some(manifest) = plugin_read_optional(manifest_path) else { return }
+    let (name, _version, entry) = plugin_manifest_fields(manifest)
+    if !plugin_valid_name(name) {
+        notes.push("${dir}: invalid plugin name in plugin.toml")
+        return
+    }
+    if !plugin_valid_entry(entry) {
+        notes.push("${name}: invalid entry '${entry}' (must be a .lua file name)")
+        return
+    }
+    if specs.len() >= MAX_WORKERS.to_u64() {
+        notes.push("${name}: skipped (plugin limit is ${MAX_WORKERS})")
+        return
+    }
+    let source_path = std.path.join(dir, entry)
+    let .Some(source) = plugin_read_optional(source_path) else {
+        notes.push("${name}: cannot read ${entry}")
+        return
+    }
+    specs.push(PluginSpec { dir: dir.clone(), name: name.clone(), entry: entry.clone(), source })
+}
+
+/// Discovers plugins from BLOUSE_PLUGIN_PATH. Each path component may itself
+/// be a plugin directory (contains plugin.toml) or a directory of plugins.
+pub fn plugins_discover() -> PluginDiscovery needs { std.sys.Fs, std.sys.Env } {
+    let specs: Vec<PluginSpec> = []
+    let notes: Vec<str> = []
+    let paths = theme_env_paths("BLOUSE_PLUGIN_PATH")
+    for base in paths {
+        let b = base.trim()
+        if b.len() == 0 { continue }
+        let direct = std.path.join(b, "plugin.toml")
+        if plugin_read_optional(direct) is .Some(_) {
+            let before = specs.len()
+            plugin_add_dir(mut specs, mut notes, b)
+            let _ = before
+            continue
+        }
+        let entries: Vec<std.sys.DirEntry> = try {
+            std.sys.Fs.list(b)?
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                if !(kind is std.sys.IoKind.NotFound) {
+                    notes.push("${b}: ${std.sys.IoKind.message(kind)}")
+                }
+                continue
+            },
+        }
+        for e in entries {
+            if e.kind is .Dir {
+                let dir = std.path.join(b, e.name)
+                if plugin_read_optional(std.path.join(dir, "plugin.toml")) is .Some(_) {
+                    plugin_add_dir(mut specs, mut notes, dir)
+                }
+            }
+        }
+    }
+    PluginDiscovery { specs, notes }
+}
+
+// ---------------- wire encoding ----------------
+
+fn plugin_clean_field(text: str, max_len: u64) -> str {
+    let out = ""
+    let limit = if text.len() < max_len { text.len() } else { max_len }
+    for i in 0..limit {
+        let b = text.byte(i)
+        if b == '\n' || b == '\r' || b == '\t' {
+            out.push(" ")
+        } else if b < 32u8 {
+            // drop other control bytes
+        } else {
+            out.push(text[i..i + 1u64])
+        }
+    }
+    out
+}
+
+fn plugin_parse_i64(text: str) -> i64 {
+    let s = text.trim()
+    if s.len() == 0 { return 0i64 }
+    let neg = s.byte(0) == '-'
+    let start = if neg { 1u64 } else { 0u64 }
+    let value = 0i64
+    for i in start..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return 0i64 }
+        value = value * 10i64 + (b - '0').to_i64()
+    }
+    if neg { -value } else { value }
+}
+
+pub fn plugin_encode_init(entry: str, source: str) -> str {
+    "0\n${entry}\n${source}"
+}
+
+pub fn plugin_encode_request(req: PluginRequest) -> str {
+    let out = ""
+    out.push("${req.kind}\n${req.count}\n")
+    out.push(plugin_clean_field(req.handler, 256u64))
+    out.push("\n")
+    out.push(plugin_clean_field(req.args, 8192u64))
+    out.push("\n")
+    out.push(plugin_clean_field(req.event, 128u64))
+    out
+}
+
+fn plugin_reply(id: u64, kind: i32, text: str, text2: str, text3: str, count: i64) needs { Workers } {
+    let clean1 = plugin_clean_field(text, 4096u64)
+    let clean2 = plugin_clean_field(text2, 1024u64)
+    let clean3 = plugin_clean_field(text3, 4096u64)
+    let msg = "${kind}\n${clean1}\n${clean2}\n${clean3}\n${count}"
+    Workers.reply(id.to_i32(), std.bytes.of_str(msg))
+}
+
+// ---------------- worker side ----------------
+
+struct WireRequest {
+    kind: i32,
+    count: i64,
+    handler: str,
+    args: str,
+    event: str,
+    init_entry: str,
+    init_source: str,
+}
+
+fn plugin_worker_next(id: u64) -> Option<WireRequest> needs { Workers } {
+    let n = Workers.wait(id.to_i32())
+    if n < 0 { return .None }
+    let len = n.to_u64()
+    let buf = std.bytes.Bytes.zeroed(len)
+    let got = Workers.take(id.to_i32(), mut buf)
+    if got != len { return .None }
+    let text = std.text.from_utf8_slice(buf.view_of()) ?? ""
+    if text.starts_with("0\n") {
+        let rest = text[2..text.len()]
+        let nl = rest.find("\n") ?? rest.len()
+        let entry = rest[0..nl].clone()
+        let source = if nl < rest.len() { rest[nl + 1u64..rest.len()].clone() } else { "" }
+        return .Some(WireRequest {
+            kind: PLUGIN_REQ_INIT, count: 0i64, handler: "", args: "", event: "",
+            init_entry: entry, init_source: source,
+        })
+    }
+    let lines = text.lines()
+    let kind = if lines.len() > 0 { plugin_parse_i64(lines[0]).to_i32() } else { -1i32 }
+    let count = if lines.len() > 1u64 { plugin_parse_i64(lines[1]) } else { 0i64 }
+    let handler = if lines.len() > 2u64 { lines[2].clone() } else { "" }
+    let args = if lines.len() > 3u64 { lines[3].clone() } else { "" }
+    let event = if lines.len() > 4u64 { lines[4].clone() } else { "" }
+    .Some(WireRequest { kind, count, handler, args, event, init_entry: "", init_source: "" })
+}
+
+fn plugin_vm_new(limits: lua.Limits) -> Result<lua.Vm, str> {
+    match (try lua.Vm.with_limits(limits)) {
+        .Ok(vm) => .Ok(vm),
+        .Err(e) => .Err(e.message),
+    }
+}
+
+fn plugin_compile(source: str, limits: lua.Limits) -> Result<lua.Chunk, str> {
+    match (try lua.compile(std.bytes.of_str(source), limits)) {
+        .Ok(c) => .Ok(c),
+        .Err(e) => .Err(e.message),
+    }
+}
+
+fn plugin_run(mut vm: lua.Vm, chunk: lua.Chunk) -> Result<(), str> {
+    match (try vm.run(chunk)) {
+        .Ok(_) => .Ok(()),
+        .Err(e) => .Err(e.message),
+    }
+}
+
+fn plugin_lua_call(mut vm: lua.Vm, name: str, args: [lua.Value]) -> Result<(), str> {
+    match (try vm.call(name, args)) {
+        .Ok(_) => .Ok(()),
+        .Err(e) => .Err(e.message),
+    }
+}
+
+fn plugin_lua_call_str(mut vm: lua.Vm, name: str) -> Result<str, str> {
+    let noargs: Vec<lua.Value> = []
+    match (try vm.call(name, noargs)) {
+        .Ok(value) => match lua.Value.to_str(value) {
+            .Some(s) => .Ok(s),
+            .None => .Err("${name} did not return a string"),
+        },
+        .Err(e) => .Err(e.message),
+    }
+}
+
+fn plugin_flush_effects(id: u64, mut vm: lua.Vm) needs { Workers } {
+    match plugin_lua_call_str(mut vm, "__blouse_pull_effects") {
+        .Err(msg) => {
+            plugin_reply(id, PLUGIN_RESP_ERROR, "effect pull failed: ${msg}", "", "", 0)
+        },
+        .Ok(encoded) => {
+            for line in encoded.lines() {
+                let parts = line.split("\t")
+                if parts.len() == 0 { continue }
+                let kind = parts[0].clone()
+                let a = if parts.len() > 1u64 { parts[1].clone() } else { "" }
+                let b = if parts.len() > 2u64 { parts[2].clone() } else { "" }
+                if kind == "status" {
+                    plugin_reply(id, PLUGIN_RESP_STATUS, a, b, "", 0)
+                } else if kind == "error" {
+                    plugin_reply(id, PLUGIN_RESP_ERROR, a, "", "", 0)
+                } else if kind == "open" {
+                    let new_tab = if b.trim() == "1" { 1i64 } else { 0i64 }
+                    plugin_reply(id, PLUGIN_RESP_OPEN, a, "", "", new_tab)
+                }
+            }
+        },
+    }
+}
+
+fn plugin_pull_registrations(id: u64, mut vm: lua.Vm, mut ev_names: Vec<str>, mut ev_handlers: Vec<str>) needs { Workers } {
+    match plugin_lua_call_str(mut vm, "__blouse_pull_commands") {
+        .Err(msg) => plugin_reply(id, PLUGIN_RESP_ERROR, "command registration failed: ${msg}", "", "", 0),
+        .Ok(encoded) => {
+            for line in encoded.lines() {
+                let parts = line.split("\t")
+                if parts.len() < 2u64 { continue }
+                let name = parts[0].clone()
+                let handler = parts[1].clone()
+                let desc = if parts.len() > 2u64 { parts[2].clone() } else { "" }
+                plugin_reply(id, PLUGIN_RESP_COMMAND, name, handler, desc, 0)
+            }
+        },
+    }
+    match plugin_lua_call_str(mut vm, "__blouse_pull_keymaps") {
+        .Err(msg) => plugin_reply(id, PLUGIN_RESP_ERROR, "keymap registration failed: ${msg}", "", "", 0),
+        .Ok(encoded) => {
+            for line in encoded.lines() {
+                let parts = line.split("\t")
+                if parts.len() < 3u64 { continue }
+                let mode = parts[0].clone()
+                let seq = parts[1].clone()
+                let command = parts[2].clone()
+                plugin_reply(id, PLUGIN_RESP_KEYMAP, mode, seq, command, 0)
+            }
+        },
+    }
+    match plugin_lua_call_str(mut vm, "__blouse_pull_events") {
+        .Err(msg) => plugin_reply(id, PLUGIN_RESP_ERROR, "event registration failed: ${msg}", "", "", 0),
+        .Ok(encoded) => {
+            for line in encoded.lines() {
+                let parts = line.split("\t")
+                if parts.len() < 2u64 { continue }
+                let event = parts[0].clone()
+                let handler = parts[1].clone()
+                if event.len() > 0 && handler.len() > 0 {
+                    ev_names.push(event)
+                    ev_handlers.push(handler)
+                }
+            }
+        },
+    }
+    plugin_flush_effects(id, mut vm)
+}
+
+/// Entry point of one plugin worker thread. Blocks on the shim's worker queue;
+/// the UI closes the queue to make `wait` return -1 so the thread exits.
+pub fn plugin_worker(id: u64) needs { Workers } {
+    let .Some(init) = plugin_worker_next(id) else { return }
+    if init.kind != PLUGIN_REQ_INIT {
+        plugin_reply(id, PLUGIN_RESP_ERROR, "missing init request", "", "", 0)
+        return
+    }
+    let limits = lua.Limits {
+        max_steps: 2_000_000u64, max_depth: 128u64,
+        max_tables: 40_000u64, max_mem_bytes: 16_777_216u64,
+    }
+    let vm = match plugin_vm_new(limits) {
+        .Ok(v) => v,
+        .Err(msg) => {
+            plugin_reply(id, PLUGIN_RESP_ERROR, "VM init failed: ${msg}", "", "", 0)
+            return
+        },
+    }
+    let prelude = match plugin_compile(LUA_PRELUDE, limits) {
+        .Ok(c) => c,
+        .Err(msg) => {
+            plugin_reply(id, PLUGIN_RESP_ERROR, "prelude compile failed: ${msg}", "", "", 0)
+            return
+        },
+    }
+    match plugin_run(mut vm, prelude) {
+        .Ok(_) => {},
+        .Err(msg) => {
+            plugin_reply(id, PLUGIN_RESP_ERROR, "prelude failed: ${msg}", "", "", 0)
+            return
+        },
+    }
+    let script = match plugin_compile(init.init_source, limits) {
+        .Ok(c) => c,
+        .Err(msg) => {
+            plugin_reply(id, PLUGIN_RESP_ERROR, "${init.init_entry}: ${msg}", "", "", 0)
+            return
+        },
+    }
+    match plugin_run(mut vm, script) {
+        .Ok(_) => {},
+        .Err(msg) => {
+            plugin_reply(id, PLUGIN_RESP_ERROR, "${init.init_entry}: ${msg}", "", "", 0)
+            return
+        },
+    }
+
+    let ev_names: Vec<str> = []
+    let ev_handlers: Vec<str> = []
+    plugin_pull_registrations(id, mut vm, mut ev_names, mut ev_handlers)
+
+    loop {
+        let .Some(req) = plugin_worker_next(id) else { break }
+        if req.kind == PLUGIN_REQ_COMMAND {
+            if req.handler.len() == 0 {
+                plugin_reply(id, PLUGIN_RESP_ERROR, "command has no handler", "", "", 0)
+                continue
+            }
+            let args: Vec<lua.Value> = []
+            args.push(lua.Value.from_str(req.args))
+            args.push(lua.Value.from_i64(req.count))
+            match plugin_lua_call(mut vm, req.handler, args) {
+                .Ok(_) => {},
+                .Err(msg) => plugin_reply(id, PLUGIN_RESP_ERROR, "${req.handler}: ${msg}", "", "", 0),
+            }
+            plugin_flush_effects(id, mut vm)
+        } else if req.kind == PLUGIN_REQ_EVENT {
+            for i in 0..ev_names.len() {
+                if ev_names[i] == req.event {
+                    let args: Vec<lua.Value> = []
+                    args.push(lua.Value.from_str(req.args))
+                    match plugin_lua_call(mut vm, ev_handlers[i], args) {
+                        .Ok(_) => {},
+                        .Err(msg) => plugin_reply(id, PLUGIN_RESP_ERROR, "${ev_handlers[i]}: ${msg}", "", "", 0),
+                    }
+                }
+            }
+            plugin_flush_effects(id, mut vm)
+        }
+    }
+}
+
+// ---------------- UI side ----------------
+
+fn plugin_style_row(style: str) -> u8 {
+    let s = style.trim()
+    if s == "error" { ROW_ERROR }
+    else if s == "warning" { ROW_WARNING }
+    else if s == "accent" { ROW_ACCENT }
+    else if s == "muted" { ROW_MUTED }
+    else if s == "success" { ROW_SUCCESS }
+    else { ROW_STATUS }
+}
+
+/// Applies one worker response event (text is the encoded 5-line message).
+pub fn plugin_apply_response(mut app: App, worker: u64, text: str) needs { Shim } {
+    let lines = text.lines()
+    if lines.len() < 1u64 { return }
+    let kind = plugin_parse_i64(lines[0]).to_i32()
+    let f1 = if lines.len() > 1u64 { lines[1].clone() } else { "" }
+    let f2 = if lines.len() > 2u64 { lines[2].clone() } else { "" }
+    let f3 = if lines.len() > 3u64 { lines[3].clone() } else { "" }
+    let count = if lines.len() > 4u64 { plugin_parse_i64(lines[4]) } else { 0i64 }
+
+    if kind == PLUGIN_RESP_COMMAND {
+        if f1.len() == 0 || f2.len() == 0 { return }
+        for i in 0..app.plugin_commands.len() {
+            if app.plugin_commands[i].name == f1 { return }
+        }
+        app.plugin_commands.push(PluginCommandInfo {
+            worker, name: f1.clone(), handler: f2, description: f3,
+        })
+        app.dirty = true
+    } else if kind == PLUGIN_RESP_KEYMAP {
+        if !std.text.eq_ignore_ascii_case(f1, "normal") { return }
+        if f2.len() == 0 || f3.len() == 0 { return }
+        for i in 0..app.extra_bindings.len() {
+            if app.extra_bindings[i].seq == f2 { return }
+        }
+        app.extra_bindings.push(KeyBinding { seq: f2, command: f3 })
+        app.dirty = true
+    } else if kind == PLUGIN_RESP_STATUS {
+        app_set_status(mut app, f1, plugin_style_row(f2))
+    } else if kind == PLUGIN_RESP_OPEN {
+        if f1.trim().len() > 0 {
+            app_open_url(mut app, f1.trim(), count != 0i64)
+        }
+    } else if kind == PLUGIN_RESP_ERROR {
+        let msg = if f1.len() > 0 { f1 } else { "plugin error" }
+        app_set_status(mut app, "Plugin: ${msg}", ROW_ERROR)
+    }
+}
+
+/// Sends queued plugin requests to their workers. Called after each UI event.
+pub fn plugin_dispatch_outgoing(mut app: App) needs { Shim } {
+    while app.outgoing_plugin.len() > 0 {
+        let .Some(req) = app.outgoing_plugin.try_remove(0u64) else { break }
+        if req.worker >= app.plugin_worker_count { continue }
+        let data = if req.kind == PLUGIN_REQ_INIT {
+            plugin_encode_init(req.handler, req.args)
+        } else {
+            plugin_encode_request(req)
+        }
+        let what = req.handler.clone()
+        let ok = Shim.worker_send(req.worker.to_i32(), std.bytes.of_str(data))
+        if ok == 0 {
+            app_set_status(mut app, "Plugin worker unavailable (${what})", ROW_ERROR)
+        }
+    }
+}

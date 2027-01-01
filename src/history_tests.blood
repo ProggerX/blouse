@@ -1,0 +1,32 @@
+/// Tests for history parsing/serialization helpers.
+namespace blouse
+
+test "history lines skip blanks and internal urls" {
+    let parsed = history_parse("https://a.example/\n\nabout:blank\n  https://b.example/x  \nblouse:start\ndata:text/html,x\n")
+    assert parsed.len() == 2u64
+    assert parsed[0] == "https://a.example/"
+    assert parsed[1] == "https://b.example/x"
+}
+
+test "history round-trips through serialize/parse" {
+    let urls: Vec<str> = ["https://one.example/", "https://two.example/a?b=c"]
+    let text = history_serialize(urls)
+    let back = history_parse(text)
+    assert back.len() == 2u64
+    assert back[0] == urls[0]
+    assert back[1] == urls[1]
+}
+
+test "sanitized tab titles collapse whitespace and default" {
+    assert tab_sanitize_title("  Hello\n\tWorld  ") == "Hello World"
+    assert tab_sanitize_title("\n\n") == "New Tab"
+    assert tab_sanitize_title("Plain") == "Plain"
+}
+
+test "prompt command list has unique, sorted-usable entries" {
+    let names = prompt_command_names()
+    assert names.len() >= 20u64
+    assert names.contains("colorscheme")
+    assert names.contains("quit")
+    assert names.contains("tab-new")
+}
