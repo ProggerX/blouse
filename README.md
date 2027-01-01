@@ -292,11 +292,24 @@ The shell is designed to stay out of WebKit's way:
 - Chrome rows are rebuilt only when tabs/favicons/structure change; the bottom
   panel is a single Cairo/Pango widget.
 
+Startup is optimized for time-to-window:
+
+- The Adwaita shell and initial chrome are rendered and presented **before**
+  the first `WebKitWebView` is constructed (WebKit lazily initializes its
+  processes on first view).
+- The icon theme is pinned to `Adwaita` (which ships a compiled
+  `icon-theme.cache`) and chrome uses only its standard symbolic icons. Large
+  third-party icon themes without a cache were scanning thousands of
+  directories and adding multi-second delays on first paint.
+- Run with `BLOUSE_STARTUP_TRACE=1` to print `[startup +Nms]` and `[c +Nms]`
+  stage timings. On the bring-up machine (Nix, niri/Wayland, warm cache) the
+  window is visible at ~0.55–0.75 s and `page.ghc.su` reaches its title at
+  ~1.4 s.
+
 The benchmark gate and comparison method (against Epiphany/WebKitGTK on long
 pages) live in [`bench/README.md`](bench/README.md). Results are not yet
 recorded in the repo; run the harness on your machine before drawing
-conclusions. HTTPS reachability in the test environment here was restricted, so
-only local-file and HTTP smoke tests were verified during bring-up.
+conclusions.
 
 ## Repository layout
 

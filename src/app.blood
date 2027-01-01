@@ -171,18 +171,22 @@ pub fn app_mode_label(app: App) -> str {
 pub fn tab_sanitize_title(raw: str) -> str {
     let out = ""
     let prev_space = false
-    for i in 0..raw.len() {
-        let b = raw.byte(i)
-        let is_ws = b == '\n' || b == '\r' || b == '\t'
+    let i = 0u64
+    while i < raw.len() {
+        let d = std.text.decode_char(raw, i)
+        if d.len == 0u64 { break }
+        let c: u32 = d.c
+        let is_ws = c == 10u32 || c == 13u32 || c == 9u32
         if is_ws {
             if !prev_space && out.len() > 0 {
                 out.push(" ")
                 prev_space = true
             }
         } else {
-            out.push(raw[i..i + 1])
+            std.text.push_char(mut out, d.c)
             prev_space = false
         }
+        i += d.len
     }
     let t = out.trim()
     if t.len() == 0 { "New Tab" } else { t.clone() }

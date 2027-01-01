@@ -379,21 +379,36 @@ fn combine_notes(a: str, b: str) -> str {
     "${a}; ${b}"
 }
 
+fn startup_trace(enabled: bool, t0: u64, label: str) needs { std.sys.Stdio } {
+    if enabled {
+        let dt = (std.perf.now_ns() - t0) / 1_000_000u64
+        std.sys.Stdio.eprintln("[startup +${dt}ms] ${label}")
+    }
+}
+
 fn run() -> u8 needs { Shim, Workers, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let trace = (std.sys.Env.var("BLOUSE_STARTUP_TRACE") ?? "0") == "1"
+    let t0 = std.perf.now_ns()
+    startup_trace(trace, t0, "run enter")
     let (theme_spec, initial_url, should_exit) = parse_args()
     if should_exit { return 0 }
 
     let started = Shim.app_start(std.bytes.of_str("dev.blouse.Blouse"), 1200, 800)
     if started == 0 { return 1 }
+    startup_trace(trace, t0, "app_start returned")
 
     let page_script = load_page_script()
+    startup_trace(trace, t0, "page script loaded")
     let themes = theme_builtin()
     let errors: Vec<str> = []
     let dirs = theme_env_paths("BLOUSE_THEME_PATH")
     theme_load_dirs(mut themes, dirs, mut errors)
+    startup_trace(trace, t0, "themes loaded")
     let discovery = plugins_discover()
+    startup_trace(trace, t0, "plugins discovered")
     let app = app_new(move themes, move page_script, history_load())
     app.plugin_worker_count = discovery.specs.len()
+    startup_trace(trace, t0, "app state + history ready")
     let startup_note = combine_notes(error_note(errors), error_note(discovery.notes))
     let startup_url = initial_url.clone()
     let startup_theme = theme_spec.clone()
@@ -408,6 +423,7 @@ fn run() -> u8 needs { Shim, Workers, std.tasks.Tasks, std.sys.Fs, std.sys.Env, 
             let id = i
             tasks.push_linear(fork { plugin_worker(id) })
         }
+        startup_trace(trace, t0, "workers started; entering event loop")
 
         loop {
             let ok = Shim.next_event(mut ev)
@@ -415,20 +431,27 @@ fn run() -> u8 needs { Shim, Workers, std.tasks.Tasks, std.sys.Fs, std.sys.Env, 
 
             if ev.kind == EV_READY && !startup_done {
                 startup_done = true
+                startup_trace(trace, t0, "READY event received")
                 app.system_dark = Shim.system_dark() != 0
                 Shim.set_font(std.bytes.of_str(DEFAULT_FONT))
                 let note = startup_note.clone()
                 let theme_err = apply_startup_theme(mut app, startup_theme)
                 if theme_err.len() > 0 { note = theme_err }
-                let _ = app_new_tab(mut app, startup_url)
                 if note.len() > 0 {
                     app_set_status(mut app, note, ROW_WARNING)
                 } else {
                     app_clear_status(mut app)
                 }
                 app.dirty = true
+                // Show the window before constructing WebKitWebView: WebKit
+                // lazily spawns its UI/network/web processes on first view,
+                // which is the slowest part of cold start.
                 ui_render(mut app)
                 Shim.present_window()
+                startup_trace(trace, t0, "window presented (before WebKit view)")
+                let _ = app_new_tab(mut app, startup_url)
+                startup_trace(trace, t0, "WebKit view created + load requested")
+                if app.dirty { ui_render(mut app) }
                 let id = app_active_id(app)
                 if id != 0 { Shim.view_focus(id) }
                 continue

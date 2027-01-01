@@ -240,16 +240,21 @@ pub fn plugins_discover() -> PluginDiscovery needs { std.sys.Fs, std.sys.Env } {
 
 fn plugin_clean_field(text: str, max_len: u64) -> str {
     let out = ""
-    let limit = if text.len() < max_len { text.len() } else { max_len }
-    for i in 0..limit {
-        let b = text.byte(i)
-        if b == '\n' || b == '\r' || b == '\t' {
+    let i = 0u64
+    while i < text.len() && out.len() < max_len {
+        let d = std.text.decode_char(text, i)
+        if d.len == 0u64 { break }
+        let c: u32 = d.c
+        if c == 10u32 || c == 13u32 || c == 9u32 {
             out.push(" ")
-        } else if b < 32u8 {
-            // drop other control bytes
+        } else if c < 32u32 {
+            // drop other control characters
+        } else if out.len() + d.len <= max_len {
+            std.text.push_char(mut out, d.c)
         } else {
-            out.push(text[i..i + 1u64])
+            break
         }
+        i += d.len
     }
     out
 }

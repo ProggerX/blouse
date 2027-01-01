@@ -23,6 +23,18 @@ test "sanitized tab titles collapse whitespace and default" {
     assert tab_sanitize_title("Plain") == "Plain"
 }
 
+test "sanitized tab titles preserve multibyte UTF-8" {
+    assert tab_sanitize_title("Привет\nмир") == "Привет мир"
+    assert tab_sanitize_title("  блузка\t🩸  ") == "блузка 🩸"
+    assert tab_sanitize_title("日本語のページ — тест") == "日本語のページ — тест"
+}
+
+test "plugin fields preserve multibyte text and replace controls" {
+    assert plugin_clean_field("Привет\nмир\t😀", 100u64) == "Привет мир 😀"
+    assert plugin_clean_field("abcdef", 3u64) == "abc"
+    assert plugin_clean_field("ab😀cd", 3u64) == "ab"
+}
+
 test "prompt command list has unique, sorted-usable entries" {
     let names = prompt_command_names()
     assert names.len() >= 20u64

@@ -134,6 +134,18 @@ static int32_t g_start_width = 1200;
 static int32_t g_start_height = 800;
 static gboolean g_downloads_connected = FALSE;
 
+static void blouse_trace(const char *label) {
+    static int enabled = -1;
+    static gint64 t0 = 0;
+    if (enabled < 0) {
+        enabled = getenv("BLOUSE_STARTUP_TRACE") ? 1 : 0;
+        t0 = g_get_monotonic_time();
+    }
+    if (!enabled) return;
+    gint64 dt = (g_get_monotonic_time() - t0) / 1000;
+    fprintf(stderr, "[c +%lldms] %s\n", (long long)dt, label);
+}
+
 static char *dup_bytes(const uint8_t *p, size_t n) {
     if (!p || n == 0) return g_strdup("");
     char *s = g_malloc(n + 1);
@@ -202,6 +214,7 @@ static void on_css_parse_error(GtkCssProvider *provider, GtkCssSection *section,
 }
 
 static void apply_css(void) {
+    blouse_trace("apply_css enter");
     if (!g_css) return;
     char hex[16][8];
     for (int i = 0; i < 16; i++) {
@@ -281,14 +294,18 @@ static void apply_css(void) {
     g_string_free(s, TRUE);
     if (g_window) gtk_widget_queue_draw(GTK_WIDGET(g_window));
     if (g_panel) gtk_widget_queue_draw(g_panel);
+    blouse_trace("apply_css done");
 }
 
 void blouse_clear_palette(void) {
+    blouse_trace("clear_palette enter");
     g_palette_set = FALSE;
     apply_css();
+    blouse_trace("clear_palette done");
 }
 
 int32_t blouse_read_colors(uint32_t *out, size_t len) {
+    blouse_trace("read_colors enter");
     GdkRGBA white = { 1.0, 1.0, 1.0, 1.0 };
     GdkRGBA black = { 0.0, 0.0, 0.0, 1.0 };
     GdkRGBA bg = lookup_color("view_bg_color", "theme_bg_color", white);
@@ -619,6 +636,7 @@ static void rebuild_tab_rows(void) {
 
 void blouse_set_tabs(int32_t active, const uint8_t *titles, size_t titles_len,
                      int32_t count, const int32_t *ids, size_t ids_len) {
+    blouse_trace("set_tabs enter");
     if (!g_tab_list) return;
     char *joined = dup_bytes(titles, titles_len);
     char **parts = g_strsplit(joined, "\n", -1);
@@ -640,6 +658,7 @@ void blouse_set_tabs(int32_t active, const uint8_t *titles, size_t titles_len,
     g_strfreev(parts);
     g_free(joined);
     rebuild_tab_rows();
+    blouse_trace("set_tabs done");
 }
 
 /* ------------------------------------------------------------------ */
@@ -871,6 +890,7 @@ static void ensure_download_handler(void) {
 }
 
 int32_t blouse_view_new(int32_t id, const uint8_t *user_script, size_t script_len) {
+    blouse_trace("view_new enter");
     if (!g_stack) return 0;
     if (id <= 0 || id >= BLOUSE_MAX_VIEWS) return 0;
     if (g_views[id].valid) return 0;
@@ -937,6 +957,7 @@ int32_t blouse_view_new(int32_t id, const uint8_t *user_script, size_t script_le
     slot->favicon = NULL;
     slot->valid = TRUE;
     slot->last_progress = -1;
+    blouse_trace("view_new done");
     return 1;
 }
 
@@ -971,7 +992,9 @@ void blouse_view_load(int32_t id, const uint8_t *uri, size_t uri_len) {
     ViewSlot *slot = slot_by_id(id);
     if (!slot) return;
     char *u = dup_bytes(uri, uri_len);
+    blouse_trace("view_load enter");
     webkit_web_view_load_uri(slot->view, u);
+    blouse_trace("view_load done");
     g_free(u);
 }
 
@@ -1078,6 +1101,7 @@ void blouse_clipboard_get(void) {
 /* ------------------------------------------------------------------ */
 
 void blouse_set_palette(const uint32_t *colors, size_t len) {
+    blouse_trace("set_palette enter");
     if (!colors || len < 16) return;
     for (int i = 0; i < 16; i++) g_palette[i] = colors[i] & 0xffffffu;
     g_palette_set = TRUE;
@@ -1086,6 +1110,7 @@ void blouse_set_palette(const uint32_t *colors, size_t len) {
 }
 
 void blouse_set_font(const uint8_t *font, size_t len) {
+    blouse_trace("set_font enter");
     char *name = dup_bytes(font, len);
     if (g_font_desc) pango_font_description_free(g_font_desc);
     g_font_desc = pango_font_description_from_string(name[0] ? name : "monospace 11");
@@ -1094,6 +1119,7 @@ void blouse_set_font(const uint8_t *font, size_t len) {
         g_line_height = compute_line_height();
         update_panel_height();
     }
+    blouse_trace("set_font done");
 }
 
 void blouse_set_mode(int32_t mode) {
@@ -1244,7 +1270,15 @@ void blouse_set_fullscreen(int32_t enabled) {
 /* ------------------------------------------------------------------ */
 
 static void build_window(GtkApplication *app) {
+    blouse_trace("build_window enter");
+    // Icon lookup in the user's current theme (often a large third-party
+    // theme with no cache) can scan thousands of directories on first paint
+    // and add seconds to startup. We only use standard symbolic icons that
+    // Adwaita ships with a compiled icon-theme.cache, so pin it for Blouse.
+    GtkSettings *icon_settings = gtk_settings_get_default();
+    if (icon_settings) g_object_set(icon_settings, "gtk-icon-theme-name", "Adwaita", NULL);
     g_window = GTK_WINDOW(adw_application_window_new(app));
+    blouse_trace("window created");
     gtk_widget_add_css_class(GTK_WIDGET(g_window), "blouse");
     gtk_window_set_title(g_window, "Blouse");
     gtk_window_set_default_size(g_window, g_start_width, g_start_height);
@@ -1269,6 +1303,7 @@ static void build_window(GtkApplication *app) {
 
     g_window_title = ADW_WINDOW_TITLE(adw_window_title_new("Blouse", ""));
     adw_header_bar_set_title_widget(g_header, GTK_WIDGET(g_window_title));
+    blouse_trace("header bar built");
 
     /* Vertical tabs sidebar. */
     GtkWidget *sidebar = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -1285,6 +1320,7 @@ static void build_window(GtkApplication *app) {
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), GTK_WIDGET(g_tab_list));
     gtk_widget_set_vexpand(scroll, TRUE);
     gtk_box_append(GTK_BOX(sidebar), scroll);
+    blouse_trace("sidebar built");
 
     g_stack = GTK_STACK(gtk_stack_new());
     gtk_stack_set_transition_type(g_stack, GTK_STACK_TRANSITION_TYPE_NONE);
@@ -1299,6 +1335,7 @@ static void build_window(GtkApplication *app) {
     adw_overlay_split_view_set_show_sidebar(g_split, TRUE);
     adw_overlay_split_view_set_min_sidebar_width(g_split, 200.0);
     adw_overlay_split_view_set_max_sidebar_width(g_split, 260.0);
+    blouse_trace("split view built");
 
     /* Bottom panel: custom-drawn flat Base16 rows with HIG spacing/radii. */
     g_panel = gtk_drawing_area_new();
@@ -1307,6 +1344,7 @@ static void build_window(GtkApplication *app) {
     gtk_widget_set_vexpand(g_panel, FALSE);
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(g_panel), panel_draw, NULL, NULL);
     g_line_height = compute_line_height();
+    blouse_trace("panel built");
 
     g_toolbar = ADW_TOOLBAR_VIEW(adw_toolbar_view_new());
     adw_toolbar_view_add_top_bar(g_toolbar, GTK_WIDGET(g_header));
@@ -1314,6 +1352,7 @@ static void build_window(GtkApplication *app) {
     adw_toolbar_view_set_content(g_toolbar, GTK_WIDGET(g_split));
     adw_application_window_set_content(ADW_APPLICATION_WINDOW(g_window),
                                        GTK_WIDGET(g_toolbar));
+    blouse_trace("toolbar view built");
 
     /* Capture-phase key handling: Blood decides whether keys reach WebKit. */
     g_key_controller = gtk_event_controller_key_new();
@@ -1328,6 +1367,7 @@ static void build_window(GtkApplication *app) {
     }
     apply_css();
     update_panel_height();
+    blouse_trace("build_window done");
 }
 
 static void on_activate(GApplication *app, gpointer data) {
@@ -1348,6 +1388,7 @@ static void on_activate(GApplication *app, gpointer data) {
 
 int32_t blouse_app_start(const uint8_t *app_id, size_t app_id_len,
                          int32_t width, int32_t height) {
+    blouse_trace("app_start enter");
     if (g_app) return 0;
     char *id = dup_bytes(app_id, app_id_len);
     if (!id[0]) {
@@ -1359,11 +1400,14 @@ int32_t blouse_app_start(const uint8_t *app_id, size_t app_id_len,
 
     g_css = gtk_css_provider_new();
     g_signal_connect(g_css, "parsing-error", G_CALLBACK(on_css_parse_error), NULL);
+    blouse_trace("before adw_application_new");
     g_app = adw_application_new(id, G_APPLICATION_NON_UNIQUE);
+    blouse_trace("after adw_application_new");
     g_free(id);
     g_signal_connect(g_app, "activate", G_CALLBACK(on_activate), NULL);
 
     GError *error = NULL;
+    blouse_trace("before g_application_register");
     if (!g_application_register(G_APPLICATION(g_app), NULL, &error)) {
         if (error) {
             fprintf(stderr, "blouse: application registration failed: %s\n", error->message);
@@ -1372,8 +1416,11 @@ int32_t blouse_app_start(const uint8_t *app_id, size_t app_id_len,
         enqueue_event(BLOUSE_EV_QUIT_REQUEST, 0, 0, 0, NULL);
         return 0;
     }
+    blouse_trace("after g_application_register");
     g_application_hold(G_APPLICATION(g_app));
+    blouse_trace("before g_application_activate");
     g_application_activate(G_APPLICATION(g_app));
+    blouse_trace("after g_application_activate");
     return 1;
 }
 
@@ -1423,9 +1470,11 @@ void blouse_quit(void) {
 }
 
 void blouse_present_window(void) {
+    blouse_trace("present_window enter");
     if (!g_window || g_presented) return;
     g_presented = TRUE;
     gtk_window_present(g_window);
+    blouse_trace("present_window done");
 }
 
 int32_t blouse_system_dark(void) {

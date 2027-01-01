@@ -50,6 +50,17 @@ Performance is a gating feature, not a later optimization.
 - Never ship workarounds that disable WebKit hardware rendering/compositing
   (`WEBKIT_DISABLE_COMPOSITING_MODE`, `WEBKIT_DISABLE_DMABUF_RENDERER`) as
   defaults. Diagnose driver issues instead.
+- Startup path: build the Adwaita shell, render initial chrome, and call
+  `blouse_present_window()` before constructing the first `WebKitWebView`
+  (WebKit lazily spawns its processes on first view). Do not move WebKit view
+  creation back ahead of window presentation.
+- Keep the Adwaita icon-theme pin in `build_window()` unless replacing it with
+  embedded icons. Large third-party icon themes without `icon-theme.cache`
+  caused multi-second icon enumeration on first paint. Use only standard
+  Adwaita symbolic icons in chrome.
+- `BLOUSE_STARTUP_TRACE=1` emits `[startup …]` (Blood) and `[c …]` (shim)
+  stage timings; use it before optimizing startup. Budget: window visible
+  within ~0.7s and first page title within ~1.5s on a warm local cache.
 - Scrolling and hint overlays run inside the page via an injected helper.
   Blood sends intent; it does not do one IPC round-trip per frame. Hints are
   computed once per activation in a single overlay and removed on exit.
@@ -282,6 +293,11 @@ shell. When fetching flakes and the configured substituters time out, pass
 - Follow Blood naming and ownership style: `pub`/`priv` explicit, no `let mut`,
   bare parameters borrow, `move` for ownership, trailing closures, no
   semicolons, `//` comments only.
+- Never slice a `str` with raw byte offsets unless they are known UTF-8
+  boundaries. Titles, plugin effects and status text can contain em dashes,
+  Cyrillic, emoji, etc.; walk with `std.text.decode_char` / `.chars()` and
+  append with `std.text.push_char`. A byte-wise `s[i..i+1]` slice traps with
+  `utf8_boundary` (this crashed on `page.ghc.su`'s em-dash title).
 - Pure core tests run without a display. C shim tests and WebKit smoke tests
   are separate Nix checks (headless/offscreen where possible).
 - Never commit generated build output, benchmark scores from ad-hoc machines,
