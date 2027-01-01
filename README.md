@@ -7,10 +7,6 @@
 > everything before trusting it. It is pre-alpha, not production software, and
 > comes with no warranty.
 
-> [!NOTE]
-> The project owner really loves the end result — while knowing absolutely
-> nothing about the codebase.
-
 A keyboard-first, modal web browser in the spirit of qutebrowser — written in
 [Blood](https://github.com/anomalyco/blood), hosted by GTK4/libadwaita, rendering
 with WebKitGTK 6.0, extended with sandboxed Lua plugins, and themed with
